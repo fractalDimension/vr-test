@@ -23,7 +23,7 @@ Each playthrough picks one of these at random.
 The room is a ring around a floating crystal, held in a force field and fed by tendrils of energy from the ceiling. The consoles stand around it. Its puzzles follow one beat, which you hear, and see in the lamps, the strips along the wall and the crystal. They come one after another: each rises out of a hatch in the floor once the one before it is solved. Another will follow these two.
 
 - **Shutdown:** press the blue start button. Pictures of the buttons on your controller, or of keys on a laptop, fall down the screens: the left console is for the left hand and the right one for the right hand. In the headset each falling picture is a small controller with one part lit: the trigger at the front, the grip at the side, or a letter button where it really is. The lanes follow the same order from left to right, and a large controller below them shows the next press. Press each as it reaches the line at the bottom, and keep it down while a bar follows it. The first stage is for the right hand, the second for the left, and the third for both. Later stages also have quick doubles and bars.
-- **Pistons:** four pistons, two for each hand, pump in a pattern that comes round again and again. Press a piston's button as its cap reaches the ring. Two caps on one piston need two quick presses. The outer two are for the triggers and the inner two for the grips. The first stage uses only the outer two, and later ones all four.
+- **Pistons:** four pistons, two for each hand, pump in a pattern that comes round again and again. Press a piston's button as its cap reaches the ring. Two caps on one piston need two quick presses. The first stage uses two pistons, then three and four. On easy it ends at three.
 
 A mistake restarts the stage, or on hard the whole puzzle, but never the puzzles before it. Each finished stage cuts off some of the tendrils, until the crystal goes dark after the last one. While a puzzle runs, its buttons and keys do nothing else. Walk away, or press R on a laptop, to stop.
 
@@ -36,6 +36,8 @@ Add `?shipment=1234` to the address to replay the puzzle with that number, shown
 Open `index.html` in Chrome or Edge by double-clicking it, then press **Play with mouse and keyboard**. There is nothing to install or build.
 
 VR itself needs an `https://` address, such as the GitHub Pages site.
+
+The picture in the headset is drawn at 1.2 times the browser's own size, to be sharper on a Quest 2. If it ever stutters, add `?scale=1` to the address.
 
 ## Controls
 
@@ -68,6 +70,13 @@ The start menu shows the version, set in one place: `#version` in `index.html`. 
 - `index.html` and `style.css`: the start menu
 - `puzzles.js`: makes the puzzles
 - `engine.js`: the engine room and its puzzles
+- `industrial.js`: the engine room's worn metal: its textures, material and shapes
+- `baked-light.js`: its light and soft shadows, worked out ahead of time by `tools/bake-light.js`. Run that again after changing the shape of the room, a console body or a lamp (about ten minutes):
+
+  ```
+  npm install --no-save playwright && node tools/bake-light.js
+  ```
+
 - `game.js`: the rest of the game; speeds and sizes are at the top
 - `tests/`: puzzle checks, run with `node --test tests/*.test.js`
 - `vendor/three.min.js`: three.js 0.188.0, bundled as one plain script for older headset browsers. To rebuild it, install `three@0.188.0` and `esbuild` with npm and run:
