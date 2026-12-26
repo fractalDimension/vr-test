@@ -518,6 +518,13 @@ function createJudge(notes, secondsPerBeat, window) {
       judge.holding = null;
     },
 
+    // Goes back to a beat after a pause, to play everything from there on again.
+    rewind(beat) {
+      const first = notes.findIndex((note) => note.beat >= beat);
+      judge.next = first < 0 ? notes.length : first;
+      judge.holding = null;
+    },
+
     // Call often, to notice presses that never came.
     tick(time) {
       if (judge.failed) return;
