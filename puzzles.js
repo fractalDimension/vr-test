@@ -384,9 +384,95 @@ function createScannerPuzzle({ boxes, chunks, sharedViews }, random) {
   }
 }
 
+// ---- rhythm
+
+// The shutdown puzzle: button sequences to play back in time, one for each stage.
+//
+// A sequence is built from small pieces: a tap (one press, one beat), a rest (a beat of nothing),
+// a double (two quick presses in one beat) and a hold (kept down for a beat, then a beat to let go).
+// Each note has the beat it starts on, its panel (0 or 1), its button and how many beats it is held.
+function createShutdownStage({ pieces, hidden = false, changes = 0 }, { buttons, hits }, random) {
+  // Every special piece appears at least once, and taps make up the number of presses.
+  const list = pieces.filter((piece) => piece !== 'tap' && piece !== 'rest');
+  const count = () => list.reduce((sum, piece) => sum + (piece === 'double' ? 2 : 1), 0);
+  const rests = pieces.includes('rest') ? Math.floor(hits / 4) : 0;
+  while (count() < hits) list.push('tap');
+  const order = shuffle(list, random);
+  // Rests go between pieces, never two together. Changing panel gets a beat to turn in.
+  const gaps = shuffle(order.slice(1).map((_, i) => i + 1), random).slice(0, rests);
+  const turns = Array.from({ length: changes }, (_, i) => Math.round(((i + 1) * order.length) / (changes + 1)));
+
+  const notes = [];
+  let beat = 0;
+  let panel = changes ? Math.floor(random() * 2) : 0;
+  let button = -1;
+  order.forEach((piece, i) => {
+    if (turns.includes(i)) panel = 1 - panel;
+    if (turns.includes(i) || gaps.includes(i)) beat += 1;
+    // Never the same button twice in a row, except in a double.
+    button = button < 0 ? Math.floor(random() * buttons) : (button + 1 + Math.floor(random() * (buttons - 1))) % buttons;
+    notes.push({ beat, panel, button, length: piece === 'hold' ? 1 : 0 });
+    if (piece === 'double') notes.push({ beat: beat + 0.5, panel, button, length: 0 });
+    beat += piece === 'hold' ? 2 : 1;
+  });
+  return { notes, beats: beat, hidden, split: changes > 0 };
+}
+
+function createShutdownPuzzle(settings, random) {
+  return settings.stages.map((stage) => createShutdownStage(stage, settings, random));
+}
+
+// Follows one attempt at a sequence. Times are in seconds from its first beat, and window is how
+// far off a press may be. The first mistake ends the attempt.
+function createJudge(notes, secondsPerBeat, window) {
+  const judge = {
+    notes,
+    next: 0,                         // the note to play next; after a mistake, the one that was missed
+    holding: null,                   // the note being held down
+    failed: false,
+    get done() { return !this.failed && !this.holding && this.next === notes.length; },
+    timeOf: (note) => note.beat * secondsPerBeat,
+
+    press(panel, button, time) {
+      const note = notes[judge.next];
+      if (judge.failed || !note) return 'ignored';
+      const early = judge.timeOf(note) - time;
+      // Fidgeting during the count in does no harm.
+      if (judge.next === 0 && early > Math.max(window, secondsPerBeat / 2)) return 'ignored';
+      if (judge.holding || Math.abs(early) > window || note.panel !== panel || note.button !== button) {
+        judge.failed = true;
+        return 'miss';
+      }
+      judge.next += 1;
+      if (note.length) judge.holding = note;
+      return 'hit';
+    },
+
+    release(time) {
+      const note = judge.holding;
+      if (!note || judge.failed) return;
+      if (time < judge.timeOf(note) + note.length * secondsPerBeat - window) {
+        judge.failed = true;
+        judge.next -= 1;
+      }
+      judge.holding = null;
+    },
+
+    // Call often, to notice presses that never came.
+    tick(time) {
+      if (judge.failed) return;
+      const held = judge.holding;
+      if (held && time >= judge.timeOf(held) + held.length * secondsPerBeat) judge.holding = null;
+      const note = notes[judge.next];
+      if (note && time > judge.timeOf(note) + window) judge.failed = true;
+    },
+  };
+  return judge;
+}
+
 if (typeof module !== 'undefined') {
   module.exports = {
     createRandom, shuffle, permutations, createMatchPuzzle, createRoutePuzzle, traceRoute, createScannerPuzzle, crystalViews,
-    createWiring,
+    createWiring, createShutdownPuzzle, createJudge,
   };
 }

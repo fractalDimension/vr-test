@@ -13,12 +13,17 @@
 
 <main id="menu">
   <h1>Space Station Escape</h1>
-  <p>You are locked in the cargo bay. Solve the puzzle, then press the button beside the engine room door to open it. You get a different one every time.</p>
+  <p>You are locked in the cargo bay. Solve the puzzle, then press the button beside the engine room door to open it. After that, shut down the reactor in the engine room. The puzzles are different every time.</p>
   <fieldset class="levels">
     <legend>Difficulty</legend>
     <label><input type="radio" name="level" value="easy"><span>Easy</span></label>
     <label><input type="radio" name="level" value="medium" checked><span>Medium</span></label>
     <label><input type="radio" name="level" value="hard"><span>Hard</span></label>
+  </fieldset>
+  <fieldset class="levels">
+    <legend>Start in</legend>
+    <label><input type="radio" name="room" value="cargo" checked><span>Cargo bay</span></label>
+    <label><input type="radio" name="room" value="engine"><span>Engine room</span></label>
   </fieldset>
   <div class="buttons">
     <button id="play">Play with mouse and keyboard</button>
@@ -35,6 +40,7 @@
         <dt>Right-click or F</dt><dd>Throw a crate, or pick up a scanned box</dd>
         <dt>Q and E</dt><dd>Turn, or walk around a box in the scanner puzzle</dd>
         <dt>Hold Space</dt><dd>Read the notepad, once you have found it</dd>
+        <dt>1 to 0</dt><dd>Press the symbols in the engine room</dd>
         <dt>R</dt><dd>Put everything back</dd>
         <dt>N</dt><dd>New puzzle</dd>
       </dl>
@@ -44,7 +50,7 @@
       <dl>
         <dt>Left stick</dt><dd>Move</dd>
         <dt>Right stick</dt><dd>Turn in steps</dd>
-        <dt>Grip or trigger</dt><dd>Grab, or turn a tile. With the scanner, right trigger scans and grip grabs</dd>
+        <dt>Grip or trigger</dt><dd>Grab, turn a tile or press a button. With the scanner, right trigger scans and grip grabs</dd>
         <dt>X</dt><dd>Hold to read the notepad, once you have found it</dd>
         <dt>A</dt><dd>Put everything back</dd>
         <dt>B or Y</dt><dd>Hold for a new puzzle</dd>
@@ -55,6 +61,7 @@
 
 <script src="vendor/three.min.js"></script>
 <script src="puzzles.js"></script>
+<script src="engine.js"></script>
 <script src="game.js"></script>
 </body>
 </html>
