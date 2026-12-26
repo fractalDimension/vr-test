@@ -46,6 +46,14 @@ button:hover:not(:disabled) { background: #ffc67d; }
 button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
 button:disabled { background: #46536b; color: #c3cad6; cursor: default; }
 
+.levels { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; padding: 0; border: 0; }
+.levels legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+.levels input { position: absolute; opacity: 0; }
+.levels span { display: block; padding: 8px 18px; border: 2px solid #46536b; border-radius: 8px; cursor: pointer; }
+.levels span:hover { border-color: #ffb454; }
+.levels input:checked + span { border-color: #ffb454; background: #ffb454; color: #1d2b45; font-weight: 600; }
+.levels input:focus-visible + span { outline: 3px solid #fff; outline-offset: 2px; }
+
 #status { min-height: 24px; color: #c9d3e3; }
 
 .controls { display: flex; flex-wrap: wrap; gap: 24px 32px; margin-top: 20px; }

@@ -14,6 +14,12 @@
 <main id="menu">
   <h1>Space Station Escape</h1>
   <p>You are locked in the cargo bay. Solve the puzzle on the wall ahead to open the engine room door. You get a different one every time.</p>
+  <fieldset class="levels">
+    <legend>Difficulty</legend>
+    <label><input type="radio" name="level" value="easy"><span>Easy</span></label>
+    <label><input type="radio" name="level" value="medium" checked><span>Medium</span></label>
+    <label><input type="radio" name="level" value="hard"><span>Hard</span></label>
+  </fieldset>
   <div class="buttons">
     <button id="play">Play with mouse and keyboard</button>
     <button id="enter-vr" disabled>Enter VR</button>
@@ -25,8 +31,9 @@
       <dl>
         <dt>Mouse</dt><dd>Look around</dd>
         <dt>W A S D</dt><dd>Move (hold Shift to run)</dd>
-        <dt>Click</dt><dd>Pick up or place a crate, or turn a tile</dd>
-        <dt>Right-click or F</dt><dd>Throw</dd>
+        <dt>Click</dt><dd>Use: grab, place, turn a tile or scan</dd>
+        <dt>Right-click or F</dt><dd>Throw a crate, or pick up a scanned box</dd>
+        <dt>Q and E</dt><dd>Turn, or walk around a box in the scanner puzzle</dd>
         <dt>R</dt><dd>Put everything back</dd>
         <dt>N</dt><dd>New puzzle</dd>
       </dl>
@@ -36,7 +43,7 @@
       <dl>
         <dt>Left stick</dt><dd>Move</dd>
         <dt>Right stick</dt><dd>Turn in steps</dd>
-        <dt>Grip or trigger</dt><dd>Hold to grab, or point and press to turn a tile</dd>
+        <dt>Grip or trigger</dt><dd>Grab, or turn a tile. With the scanner, right trigger scans and grip grabs</dd>
         <dt>A or X</dt><dd>Put everything back</dd>
         <dt>B or Y</dt><dd>Hold for a new puzzle</dd>
       </dl>

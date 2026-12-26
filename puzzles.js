@@ -54,7 +54,7 @@ function possibleClues(count) {
 }
 
 // More pads make a harder puzzle. Exactly one arrangement fits the clues that come back.
-function createMatchPuzzle(count, random) {
+function createMatchPuzzle(count, random, maxExactClues = 1) {
   const items = Array.from({ length: count }, (_, i) => i);
   const arrangements = permutations(items);
   const fits = (clues) => arrangements.filter((at) => clues.every((clue) => clue.test(at)));
@@ -67,8 +67,8 @@ function createMatchPuzzle(count, random) {
     for (const clue of shuffle(possibleClues(count), random)) {
       if (left.length === 1) break;
       if (!clue.test(solution)) continue;
-      // Being told a pad outright skips the thinking, so allow it only once.
-      if (clue.kind === 'exact' && exactClues > 0) continue;
+      // Being told a pad outright skips the thinking, so limit it.
+      if (clue.kind === 'exact' && exactClues >= maxExactClues) continue;
       const remaining = left.filter(clue.test);
       if (remaining.length === left.length) continue;
       left = remaining;
@@ -162,6 +162,127 @@ function createRoutePuzzle(columns, rows, random) {
   }
 }
 
+// The scanner puzzle: find the box that holds the wanted crystal, seeing only flat outlines of it.
+//
+// Every crystal is turned a random way in its box by quarter turns, so it always lines up with
+// the sides. A box then has three outlines: seen along x, y and z.
+
+// Quarter turns about x, then y, then z.
+function turnPoint([x, y, z], [aboutX, aboutY, aboutZ]) {
+  let point = [x, y, z];
+  for (let i = 0; i < aboutX; i++) point = [point[0], -point[2], point[1]];
+  for (let i = 0; i < aboutY; i++) point = [point[2], point[1], -point[0]];
+  for (let i = 0; i < aboutZ; i++) point = [-point[1], point[0], point[2]];
+  return point;
+}
+
+const compareLists = (a, b) => {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+};
+
+// Moves cells so that their lowest corner is at zero, and puts them in a fixed order.
+function tidyCells(cells) {
+  const low = cells[0].map((_, axis) => Math.min(...cells.map((cell) => cell[axis])));
+  return cells.map((cell) => cell.map((value, axis) => value - low[axis])).sort(compareLists);
+}
+
+// A name for a set of cells that stays the same however it is turned or mirrored.
+function shapeName(cells) {
+  const size = cells[0].length;
+  const names = [];
+  for (const order of permutations(Array.from({ length: size }, (_, i) => i))) {
+    for (let flips = 0; flips < 2 ** size; flips++) {
+      const moved = cells.map((cell) => order.map((axis, i) => (flips & (1 << i) ? -cell[axis] : cell[axis])));
+      names.push(tidyCells(moved).join(';'));
+    }
+  }
+  return names.sort()[0];
+}
+
+// The outline seen along an axis, as a name that ignores turning and mirroring.
+function clusterView(cells, axis) {
+  const flat = new Map(cells.map((cell) => {
+    const seen = cell.filter((_, i) => i !== axis);
+    return [seen.join(), seen];
+  }));
+  return shapeName([...flat.values()]);
+}
+
+// Six-sided crystals: all look like the same hexagon from the end, and differ from the side.
+const SOLIDS = ['prism', 'pyramid', 'diamond', 'pencil', 'hourglass', 'gem'];
+
+function crystalViews(crystal) {
+  if (crystal.cells) {
+    const cells = crystal.cells.map((cell) => turnPoint(cell, crystal.turns));
+    return [0, 1, 2].map((axis) => clusterView(cells, axis));
+  }
+  const length = turnPoint([0, 1, 0], crystal.turns);
+  return length.map((value) => (value ? 'hexagon' : crystal.solid));
+}
+
+function createCluster(chunks, random) {
+  const cells = [[0, 0, 0]];
+  while (cells.length < chunks) {
+    const next = [...cells[Math.floor(random() * cells.length)]];
+    next[Math.floor(random() * 3)] += random() < 0.5 ? -1 : 1;
+    if (!cells.some((cell) => cell.join() === next.join())) cells.push(next);
+  }
+  return tidyCells(cells);
+}
+
+const sharedCount = (a, b) => {
+  const left = [...b];
+  return a.filter((name) => {
+    const found = left.indexOf(name);
+    if (found >= 0) left.splice(found, 1);
+    return found >= 0;
+  }).length;
+};
+
+// With no chunks the crystals are six-sided solids. Otherwise they are clusters of that many
+// chunks, where each wrong one shares sharedViews of its three outlines with the wanted one.
+function createScannerPuzzle({ boxes, chunks, sharedViews }, random) {
+  const pick = (count) => Math.floor(random() * count);
+  let shapes = [];
+  if (!chunks) {
+    shapes = shuffle(SOLIDS, random).slice(0, boxes).map((solid) => ({ solid }));
+  } else {
+    const views = (cells) => [0, 1, 2].map((axis) => clusterView(cells, axis));
+    const spread = (cells) => [0, 1, 2].map((axis) => Math.max(...cells.map((cell) => cell[axis])) + 1);
+    // Not flat, and small enough for the box.
+    const fits = (cells) => spread(cells).every((size) => size >= 2 && size <= 3);
+    while (shapes.length < boxes) {
+      shapes = [];
+      const wanted = createCluster(chunks, random);
+      if (!fits(wanted)) continue;
+      shapes.push({ cells: wanted });
+      const seen = [views(wanted)];
+      for (let tries = 0; tries < 400 && shapes.length < boxes; tries++) {
+        const cells = createCluster(chunks, random);
+        if (!fits(cells)) continue;
+        const outlines = views(cells);
+        if (sharedCount(outlines, seen[0]) < sharedViews) continue;
+        // Any two crystals must differ in at least one outline, or scanning could not settle it.
+        if (seen.some((other) => sharedCount(outlines, other) === 3)) continue;
+        seen.push(outlines);
+        shapes.push({ cells });
+      }
+    }
+  }
+
+  // The front of the wanted crystal's box always matches another box, so one scan is never enough.
+  for (;;) {
+    const crystals = shapes.map((shape) => ({ ...shape, turns: [pick(4), pick(4), pick(4)] }));
+    const fronts = crystals.map((crystal) => crystalViews(crystal)[2]);
+    if (!fronts.slice(1).includes(fronts[0])) continue;
+    const order = shuffle(crystals.map((_, i) => i), random);
+    return { crystals: order.map((i) => crystals[i]), answer: order.indexOf(0) };
+  }
+}
+
 if (typeof module !== 'undefined') {
-  module.exports = { createRandom, shuffle, permutations, createMatchPuzzle, createRoutePuzzle, traceRoute };
+  module.exports = {
+    createRandom, shuffle, permutations, createMatchPuzzle, createRoutePuzzle, traceRoute, createScannerPuzzle, crystalViews,
+  };
 }
