@@ -22,7 +22,7 @@ Each playthrough picks one of these at random.
 
 The room is a ring around a floating crystal, held in a force field and fed by tendrils of energy from the ceiling. The consoles stand around it. Its puzzles follow one beat, which you hear, and see in the lamps, the strips along the wall and the crystal. More puzzles will follow this one. Each will rise out of a hatch in the floor once the one before it is solved.
 
-- **Shutdown:** press the blue start button. Watch the sequence of symbols (eye), wait for the four dots, then press the same symbols on the beat (hand). Two small symbols share a beat, and one with a bar has to be held down. Later stages hide the sequence during your turn, and split it between two panels. A mistake restarts the stage, or on hard the whole puzzle. Each finished stage cuts off some of the tendrils, until the crystal goes dark.
+- **Shutdown:** press the blue start button. Pictures of the buttons on your controller, or of keys on a laptop, fall down the screens: the left console is for the left hand and the right one for the right hand. RT and LT are the triggers, and RG and LG the grips. Press each as it reaches the line at the bottom, and keep it down while a bar follows it. The first stage is for the right hand, the second for the left, and the third for both. Later stages also have quick doubles and bars. A mistake restarts the stage, or on hard the whole puzzle. Each finished stage cuts off some of the tendrils, until the crystal goes dark. While it runs, those buttons and keys do nothing else. Walk away, or press R on a laptop, to stop.
 
 The game learns how late your presses arrive, up to 0.15 seconds, and makes up for it.
 
@@ -49,7 +49,7 @@ VR itself needs an `https://` address, such as the GitHub Pages site.
 | Pick up a scanned box | F or right-click | Hold grip |
 | Place it | Look at a pad and click | Let go over a pad |
 | Turn a tile | Click it | Point and pull the trigger |
-| Press a symbol | Click it, or 1 to 4 for the left panel and 5 to 8 for the right (on hard 1 to 5 and 6 to 0) | Point and pull the trigger |
+| Play the shutdown | A S D F and H J K L | X, Y, A, B, triggers and grips |
 | Start the shutdown | Click the blue button, or Enter | Point and pull the trigger |
 | Throw | Right-click or F | Let go while swinging |
 | Open the solved door | Click the button beside it | Point at the button and pull the trigger |

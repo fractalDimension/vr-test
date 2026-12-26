@@ -1,5 +1,5 @@
 'use strict';
-/* global THREE, game, WALL, DOOR, BUTTON_REACH, COLORS, scene, raycaster, audio, laptopHolder, createDoor, setDoor,
+/* global THREE, game, WALL, DOOR, BUTTON_REACH, COLORS, scene, raycaster, renderer, keys, audio, createDoor, setDoor,
    updateDoor, findDoorButton, headPosition, drawBoxes, addPanel, createTexture, createRandom, font, playTones,
    createShutdownPuzzle, createJudge */
 
@@ -25,8 +25,8 @@ const EXIT_SIDE = RING.sides / 2;
 const CONSOLE = {
   distance: 2.5,                     // from the middle of the room to the front of a console
   width: 1.2, depth: 0.5,
-  boardHeight: 1.02,                 // the middle of the buttons
-  screenWidth: 1.06, screenHeight: 0.46, screenY: 1.53, screenZ: -0.3,
+  boardHeight: 0.95,                 // the middle of the buttons
+  screenWidth: 1.06, screenHeight: 0.64, screenY: 1.54, screenZ: -0.3,
 };
 const SHUTDOWN_ANGLES = [Math.PI + 0.272, Math.PI - 0.272]; // the left console, then the right one
 
@@ -41,22 +41,26 @@ const CRYSTAL = {
   field: { radius: 1.3, height: 1.48, detail: 4, line: 0.013 },
   tendrils: 3,                       // for each stage; they are cut off as stages are finished
 };
-const SLOTS_PER_ROW = 8;             // beats in one row of the screen
+const LANE = 0.21;                   // between the middles of two buttons, and of the symbols that fall towards them
+const FALL = {
+  beats: 2.5,                        // how long a symbol is in view before it has to be pressed
+  size: 0.094,
+  line: 0.09, header: 0.09,          // from the bottom of the screen to the line, and from the top to where they appear
+  most: 48,                          // drawn at once on one screen
+};
 const LOOK_AHEAD = 0.25;             // seconds of sound planned in advance, so a slow frame cannot delay a beat
 const LONGEST_LAG = 0.15;            // seconds of delay that the game makes up for
 
-// Drawn on a 100 by 100 square.
-const ENGINE_SYMBOLS = [
-  'M60 4L18 57H45L36 96L82 40H54Z',                                                   // bolt
-  'M50 5C62 28 81 44 81 64A31 31 0 0 1 19 64C19 44 38 28 50 5Z',                      // drop
-  'M50 6L88 28V72L50 94L12 72V28Z M50 33A17 17 0 1 0 50 67A17 17 0 1 0 50 33Z',       // nut
-  'M50 5L62 37L96 39L69 60L79 94L50 74L21 94L31 60L4 39L38 37Z',                      // star
-  'M64 6A46 46 0 1 0 94 68A38 38 0 0 1 64 6Z',                                        // moon
-];
-const PLAY_SYMBOL = 'M26 10L88 50L26 90Z';
-const EYE_SYMBOL = 'M4 50Q50 2 96 50Q50 98 4 50Z M50 32A18 18 0 1 0 50 68A18 18 0 1 0 50 32Z';
-const HAND_SYMBOL = 'M38 14A9 9 0 0 1 56 14V44L80 51Q88 54 87 63L81 96H44L20 66Q17 57 27 57L38 65Z';
-const SYMBOL_TONES = [262, 330, 392, 523, 659];
+// What each lane is played with: the left console with the left hand, and the right with the right.
+const LANES = 4;
+const KEY_LANES = [['KeyA', 'KeyS', 'KeyD', 'KeyF'], ['KeyH', 'KeyJ', 'KeyK', 'KeyL']];
+const HAND_LANES = [['grip', 'trigger', 'X', 'Y'], ['A', 'B', 'trigger', 'grip']];
+const LANE_COLORS = ['#6fe3ff', '#ffd166', '#ff8fc7', '#b79bff'];
+const PLAY_SYMBOL = 'M26 10L88 50L26 90Z';                                            // on a 100 by 100 square
+// The pictures of the lanes share one image of 8 by 2 cells: the lanes, then a plain square and the start symbol.
+const PLAIN_CELL = LANES * 2;
+const START_CELL = PLAIN_CELL + 1;
+const LANE_TONES = [262, 330, 392, 523];
 
 const sideAngle = (side) => side * RING_STEP;
 
@@ -80,6 +84,66 @@ function drawSymbol(ctx, path, x, y, size, color) {
   ctx.fillStyle = color;
   ctx.fill(new Path2D(path), 'evenodd');
   ctx.restore();
+}
+
+// The picture of a lane, in white and dark, to be tinted.
+function drawLaneSymbol(ctx, name, hand, x, y, size) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(size / 100, size / 100);
+  ctx.fillStyle = '#ffffff';
+  // A round button, trigger or grip on the controller, or a square key.
+  const side = hand ? 'R' : 'L';
+  let label = name.slice(-1);
+  if (name === 'trigger') {
+    // Shaped like the trigger from the front: wide at the top and narrower where the finger pulls.
+    label = `${side}T`;
+    ctx.fill(new Path2D('M4 34Q4 4 34 4H66Q96 4 96 34L84 82Q80 96 66 96H34Q20 96 16 82Z'));
+  } else if (name === 'grip') {
+    // A long bar.
+    label = `${side}G`;
+    ctx.fill(new Path2D('M20 20H80Q99 20 99 50Q99 80 80 80H20Q1 80 1 50Q1 20 20 20Z'));
+  } else {
+    ctx.beginPath();
+    if (name.length === 1) ctx.arc(50, 50, 46, 0, Math.PI * 2);
+    else ctx.rect(6, 6, 88, 88);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#0d1826';
+  ctx.font = font(label.length > 1 ? 46 : 66, 800);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 50, name === 'trigger' ? 50 : 54);
+  ctx.restore();
+}
+
+// All of them in one image, with a tile behind each for the buttons on the console.
+function createLaneTexture(lanes, tiles) {
+  return createTexture(1024, 256, (ctx) => {
+    if (tiles) {
+      ctx.fillStyle = '#4b5a6c';
+      ctx.fillRect(0, 0, 1024, 256);
+    }
+    const at = (cell) => [(cell % 8) * 128, Math.floor(cell / 8) * 128];
+    const addTile = (cell) => {
+      const [x, y] = at(cell);
+      ctx.strokeStyle = '#8fa3b8';
+      ctx.lineWidth = 6;
+      if (tiles) ctx.strokeRect(x + 5, y + 5, 118, 118);
+    };
+    const inset = tiles ? 24 : 5;
+    lanes.flat().forEach((name, cell) => {
+      const [x, y] = at(cell);
+      addTile(cell);
+      drawLaneSymbol(ctx, name, Math.floor(cell / LANES), x + inset, y + inset, 128 - inset * 2);
+    });
+    addTile(START_CELL);
+    drawSymbol(ctx, PLAY_SYMBOL, at(START_CELL)[0] + 26, at(START_CELL)[1] + 26, 76, '#ffffff');
+    if (!tiles) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(...at(PLAIN_CELL), 128, 128);
+    }
+  });
 }
 
 // ---------------------------------------------------------------- the room
@@ -554,44 +618,35 @@ const pulse = {
 
 // ---------------------------------------------------------------- the shutdown puzzle
 
-// Two panels side by side. The screens show a sequence, which has to be played back on the beat.
-// The second panel stays dark until a stage that is split between the two.
+// Two panels side by side, one for each hand. The buttons to press on the controller, or the keys,
+// fall down the screens. Each has to be pressed as it reaches the line at the bottom.
+// Stages use one hand or both, and a panel that is not in use stays dark.
 const shutdown = {
-  state: 'idle',                     // then 'show', 'count', 'play', and 'missed' or 'cleared'; 'done' at the end
+  state: 'idle',                     // then 'count', 'play', and 'missed' or 'cleared'; 'done' at the end
   stage: 0,
   stages: [],
-  settings: null,
   rhythm: null,
+  inVr: false,                       // whether to show controller buttons or keys
   buttons: [],                       // of both panels
   panels: [],
   startButton: null,
   lamps: null,
-  showFrom: 0,                       // beats on which the parts of this attempt start
-  countFrom: 0,
+  countFrom: 0,                      // beats on which the parts of this attempt start
   playFrom: 0,
   resumeAt: 0,                       // the beat on which the next attempt starts by itself
   plan: [],                          // sounds still to come
   judge: null,
-  missedAt: 0,
+  stoppedAt: 0,                      // the beat of the last mistake, where the symbols stop falling
   held: null,                        // what keeps a button down: a hand, or the name of a key
-  lag: { mouse: 0, key: 0, hand: 0 }, // how late presses usually arrive, learned as you play
+  lag: { key: 0, hand: 0 }, // how late presses usually arrive, learned as you play
   drawn: '',
 
   // ---- building
 
   build(group) {
-    // The start symbol, then the symbols of the buttons, side by side in one picture.
-    const symbols = [PLAY_SYMBOL, ...ENGINE_SYMBOLS];
-    this.texture = createTexture(1024, 128, (ctx) => {
-      ctx.fillStyle = '#4b5a6c';
-      ctx.fillRect(0, 0, 1024, 128);
-      symbols.forEach((path, i) => {
-        ctx.strokeStyle = '#8fa3b8';
-        ctx.lineWidth = 6;
-        ctx.strokeRect(i * 128 + 5, 5, 118, 118);
-        drawSymbol(ctx, path, i * 128 + 26, 26, 76, '#ffffff');
-      });
-    });
+    this.pictures = [KEY_LANES, HAND_LANES].map((lanes) => ({
+      tiles: createLaneTexture(lanes, true), falling: createLaneTexture(lanes, false),
+    }));
     const boxes = [];
     const lamps = [];
     this.panels = SHUTDOWN_ANGLES.map((angle) => {
@@ -613,21 +668,63 @@ const shutdown = {
       place.add(board);
       board.updateMatrix();
       boxes.push({ color: 0x35323c, matrix: middle.clone().multiply(board.matrix).multiply(placed(0, 0, -0.05, width - 0.1, 0.56, 0.1)) });
-      lamps.push({ color: 0xffffff, matrix: middle.clone().multiply(board.matrix).multiply(placed(0.44, 0, 0.01, 0.12, 0.12, 0.03)) });
+      lamps.push({ color: 0xffffff, matrix: middle.clone().multiply(board.matrix).multiply(placed(0.44, -0.15, 0.01, 0.12, 0.12, 0.03)) });
 
       const screen = addPanel(screenWidth, screenHeight, 700, place);
       screen.mesh.position.set(0, screenY, screenZ - 0.005);
-      // The bar that sweeps along the beats.
-      const marker = new THREE.Mesh(new THREE.BoxGeometry(0.012, 1, 0.004), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-      marker.position.z = screenZ;
-      marker.visible = false;
-      place.add(marker);
-      return { place, board, screen, marker };
+      return { place, board, screen, falling: this.addFalling(place) };
     });
     drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
     const lampShape = new THREE.CylinderGeometry(0.5, 0.5, 1, 20).rotateX(Math.PI / 2);
     this.lamps = drawCopies(group, lampShape, new THREE.MeshBasicMaterial(), lamps);
-    this.startButton = this.addButton(this.panels[0], 0, -0.45, 0, 0.16);
+    this.startButton = this.addButton(this.panels[1], START_CELL, 0, -0.15, 0.17);
+    this.buttons = this.panels.flatMap((panel, panelIndex) => Array.from({ length: LANES }, (_, index) => (
+      Object.assign(this.addButton(panel, panelIndex * LANES + index, this.laneX(index), 0.1, 0.19), { panelIndex, index })
+    )));
+  },
+
+  // The falling symbols of one screen, drawn in one go. Only their places and colours change, so
+  // the screen itself does not have to be painted again for every frame.
+  addFalling(place) {
+    const { screenY, screenHeight, screenZ } = CONSOLE;
+    const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
+      uniforms: { shapes: { value: this.pictures[0].falling }, top: { value: screenY + screenHeight / 2 - FALL.header } },
+      transparent: true,
+      depthWrite: false,
+      vertexShader: `
+        attribute float cell;
+        varying vec2 vUv;
+        varying vec3 vColor;
+        varying float vHeight;
+        void main() {
+          // Away from the edges of a cell, so that its neighbour never shows.
+          float row = floor(cell / 8.0);
+          vUv = vec2((cell - row * 8.0 + 0.02 + uv.x * 0.96) / 8.0, (1.02 - row + uv.y * 0.96) / 2.0);
+          vColor = instanceColor;
+          vec4 spot = instanceMatrix * vec4(position, 1.0);
+          vHeight = spot.y;
+          gl_Position = projectionMatrix * modelViewMatrix * spot;
+        }`,
+      fragmentShader: `
+        uniform sampler2D shapes;
+        uniform float top;
+        varying vec2 vUv;
+        varying vec3 vColor;
+        varying float vHeight;
+        void main() {
+          // They fade in at the top of the screen.
+          vec4 picture = texture2D(shapes, vUv);
+          gl_FragColor = vec4(picture.rgb * vColor, picture.a * smoothstep(top, top - 0.05, vHeight));
+          #include <colorspace_fragment>
+        }`,
+    }), FALL.most);
+    mesh.geometry.setAttribute('cell', new THREE.InstancedBufferAttribute(new Float32Array(FALL.most), 1));
+    mesh.setColorAt(0, new THREE.Color());
+    mesh.position.z = screenZ + 0.002;
+    mesh.count = 0;
+    mesh.frustumCulled = false;      // it draws nothing unless the puzzle is being played
+    place.add(mesh);
+    return mesh;
   },
 
   // Buttons share one picture; only their colour changes.
@@ -637,32 +734,25 @@ const shutdown = {
     for (let i = 0; i < uv.count; i++) {
       // The front shows the symbol, and the other sides a plain corner of the picture.
       const front = i >= 16 && i < 20;
-      if (front) uv.setXY(i, (cell + uv.getX(i)) / 8, uv.getY(i));
-      else uv.setXY(i, 0.99, 0.5);
+      if (front) uv.setXY(i, ((cell % 8) + uv.getX(i)) / 8, (1 - Math.floor(cell / 8) + uv.getY(i)) / 2);
+      else uv.setXY(i, 0.99, 0.1);
     }
-    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map: this.texture }));
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map: this.pictures[0].tiles }));
     mesh.position.set(x, y, 0.025);
     panel.board.add(mesh);
-    return { mesh, panel, pressed: 0, flash: 0, flashColor: new THREE.Color() };
+    return { mesh, panel, pressed: 0, flash: 0, hit: 0, flashColor: new THREE.Color() };
+  },
+
+  // Shows controller buttons in the headset, and keys on a laptop.
+  setPictures(inVr) {
+    if (this.inVr === inVr) return;
+    this.inVr = inVr;
+    const { tiles, falling } = this.pictures[inVr ? 1 : 0];
+    for (const { mesh } of [this.startButton, ...this.buttons]) mesh.material.map = tiles;
+    for (const panel of this.panels) panel.falling.material.uniforms.shapes.value = falling;
   },
 
   newGame(settings, rhythm, random) {
-    if (!this.settings || this.settings.buttons !== settings.buttons) {
-      for (const { mesh } of this.buttons) {
-        mesh.removeFromParent();
-        mesh.geometry.dispose();
-        mesh.material.dispose();
-      }
-      this.buttons = this.panels.flatMap((panel, index) => Array.from({ length: settings.buttons }, (_, i) => {
-        // Two rows, filled from the top left.
-        const columns = Math.ceil(settings.buttons / 2);
-        const row = Math.floor(i / columns);
-        const inRow = row ? settings.buttons - columns : columns;
-        const button = this.addButton(panel, i + 1, ((i % columns) - (inRow - 1) / 2) * 0.2, row ? -0.1 : 0.1, 0.18);
-        return Object.assign(button, { panelIndex: index, index: i });
-      }));
-    }
-    this.settings = settings;
     this.rhythm = rhythm;
     this.stages = createShutdownPuzzle(settings, random);
     this.stage = 0;
@@ -672,7 +762,8 @@ const shutdown = {
   // ---- playing
 
   get current() { return this.stages[Math.min(this.stage, this.stages.length - 1)]; },
-  isLive(panelIndex) { return panelIndex === 0 || this.current.split; },
+  isLive(panelIndex) { return this.current.panels.includes(panelIndex); },
+  get running() { return !['idle', 'done'].includes(this.state); },
 
   stop() {
     this.state = this.stage < this.stages.length ? 'idle' : 'done';
@@ -681,29 +772,23 @@ const shutdown = {
     this.held = null;
   },
 
-  // Plans a whole attempt: the sequence is shown, four beats are counted in, then it is your turn.
+  // Plans a whole attempt. The first symbols are already falling while four beats are counted in.
   start(beat) {
-    const { notes, beats } = this.current;
-    const { secondsPerBeat } = pulse;
-    this.state = 'show';
-    this.showFrom = beat;
-    this.countFrom = beat + beats + 1;
-    this.playFrom = this.countFrom + 4;
+    for (const code of KEY_LANES.flat()) keys.delete(code); // stop walking with keys that now play
+    this.state = 'count';
+    this.countFrom = beat;
+    this.playFrom = beat + 4;
     this.held = null;
-    this.judge = createJudge(notes, secondsPerBeat, this.rhythm.window);
-    this.plan = notes.map((note) => ({
-      time: pulse.timeOf(beat + note.beat), ...this.toneOf(note.panel, note.button, note.length),
-    }));
-    for (let i = 0; i < 4; i++) {
-      this.plan.push({ time: pulse.timeOf(this.countFrom + i), from: i === 3 ? 1320 : 880, length: 0.06, volume: 0.12 });
-    }
+    this.judge = createJudge(this.current.notes, pulse.secondsPerBeat, this.rhythm.window);
+    this.plan = [0, 1, 2, 3].map((i) => (
+      { time: pulse.timeOf(beat + i), from: i === 3 ? 1320 : 880, length: 0.06, volume: 0.12 }
+    ));
   },
 
   // The second panel sounds an octave lower.
-  toneOf(panel, button, length = 0) {
+  toneOf(panel, button) {
     return {
-      from: SYMBOL_TONES[button] / (panel ? 2 : 1), type: panel ? 'triangle' : 'sine', volume: panel ? 0.24 : 0.16,
-      length: length ? length * pulse.secondsPerBeat : 0.25,
+      from: LANE_TONES[button] / (panel ? 2 : 1), type: panel ? 'triangle' : 'sine', volume: panel ? 0.24 : 0.16, length: 0.25,
     };
   },
 
@@ -723,7 +808,7 @@ const shutdown = {
     button.pressed = 1;
     const { panelIndex, index } = button;
     if (!this.isLive(panelIndex)) return;
-    if (this.judge && (this.state === 'play' || this.state === 'count' || this.state === 'missed')) {
+    if (['count', 'play', 'missed'].includes(this.state)) {
       const sincePlay = time - pulse.timeOf(this.playFrom);
       this.learnLag(panelIndex, index, sincePlay, kind);
       if (this.state === 'missed') return;
@@ -733,9 +818,8 @@ const shutdown = {
         this.miss();
         return;
       }
+      if (result === 'hit') button.hit = 1;
       if (result === 'hit' && this.judge.holding) this.held = { source, kind, button };
-    } else if (this.state !== 'idle' && this.state !== 'done') {
-      return; // watch first
     }
     this.flash(button, [0.5, 3, 4]);
     pulse.sound(pulse.now(), this.toneOf(panelIndex, index));
@@ -748,8 +832,7 @@ const shutdown = {
     if (this.judge.failed) this.miss();
   },
 
-  // Follows how late the right presses are, such as with a touchpad that takes a moment to notice
-  // a tap. A press that came too late counts as well, so the next attempt is judged fairly.
+  // Follows how late the right presses are, because a controller takes a moment to report one. A press that came too late counts as well, so the next attempt is judged fairly.
   learnLag(panel, index, time, kind) {
     const note = this.judge.notes[this.judge.next];
     if (!note || note.panel !== panel || note.button !== index) return;
@@ -760,6 +843,7 @@ const shutdown = {
 
   miss() {
     this.state = 'missed';
+    this.stoppedAt = pulse.beatAt(pulse.now());
     this.held = null;
     this.plan = [];
     playTones([170, 120], 0.3, 'sawtooth');
@@ -782,8 +866,7 @@ const shutdown = {
   update(time, near) {
     const beat = pulse.beatAt(time);
     // Walking off stops everything but your turn, where it simply counts as a mistake.
-    if (!near && ['show', 'count', 'cleared'].includes(this.state)) this.stop();
-    if (this.state === 'show' && beat >= this.countFrom - 0.5) this.state = 'count';
+    if (!near && ['count', 'cleared'].includes(this.state)) this.stop();
     if (this.state === 'count' && beat >= this.playFrom - 0.5) this.state = 'play';
     if (this.state === 'play') {
       const kind = this.held ? this.held.kind : this.lastKind;
@@ -810,20 +893,11 @@ const shutdown = {
   draw(time, holders, dt) {
     const beat = pulse.beatAt(time);
     const strength = pulse.strength(time);
-    const { notes, beats } = this.current;
-
-    // The note being shown lights up its button.
-    let shown = null;
-    if (this.state === 'show') {
-      shown = notes.findIndex((note) => {
-        const at = beat - this.showFrom - note.beat;
-        return at >= 0 && at < (note.length || 0.4);
-      });
-    }
     const aimed = holders.map(({ target }) => target && target.item);
     const paint = (button, live) => {
       button.pressed = Math.max(0, button.pressed - dt * 6);
       button.flash = Math.max(0, button.flash - dt);
+      button.hit = Math.max(0, button.hit - dt * 4);
       const down = this.held && this.held.button === button;
       button.mesh.position.z = 0.025 - (down ? 1 : button.pressed) * 0.025;
       const { color } = button.mesh.material;
@@ -835,11 +909,7 @@ const shutdown = {
         if (aimed.includes(button) && live) color.setScalar(1.5);
       }
     };
-    for (const button of this.buttons) {
-      paint(button, this.isLive(button.panelIndex));
-      const note = shown !== null && notes[shown];
-      if (note && note.panel === button.panelIndex && note.button === button.index) button.mesh.material.color.setRGB(0.5, 3, 4);
-    }
+    for (const button of this.buttons) paint(button, this.isLive(button.panelIndex));
     paint(this.startButton, this.state === 'idle');
     if (this.state === 'idle' && !aimed.includes(this.startButton)) this.startButton.mesh.material.color.setRGB(0.6, 1.2 + strength, 1.6 + strength);
 
@@ -852,139 +922,119 @@ const shutdown = {
     });
     this.lamps.instanceColor.needsUpdate = true;
 
-    // The bar is in the middle of a slot on its beat.
-    const from = { show: this.showFrom, play: this.playFrom, count: this.playFrom }[this.state];
-    const at = beat - from + 0.5;
-    const layout = this.layOutSlots(beats);
-    const row = Math.floor(at / layout.columns);
-    const visible = from !== undefined && at >= 0 && at < beats;
-    this.panels.forEach(({ marker }, i) => {
-      marker.visible = visible && this.isLive(i);
-      if (!marker.visible) return;
-      const x = layout.left + (at - row * layout.columns) * layout.size;
-      const y = layout.top + (row + 0.5) * layout.size;
-      marker.position.x = (x / layout.width - 0.5) * CONSOLE.screenWidth;
-      marker.position.y = CONSOLE.screenY + (0.5 - y / layout.height) * CONSOLE.screenHeight;
-      marker.scale.y = (layout.size / layout.height) * CONSOLE.screenHeight;
-    });
+    this.panels.forEach(({ falling }, i) => this.drawFalling(falling, i, this.state === 'missed' ? this.stoppedAt : beat));
 
     // The screens are only painted again when something on them changes.
     const counted = this.state === 'count' ? Math.floor(beat - this.countFrom) + 1 : 0;
-    const wanted = [this.state, this.stage, shown, counted, this.judge && this.judge.next, this.drawnGame].join();
+    const wanted = [this.state, this.stage, counted, this.drawnGame, this.inVr].join();
     if (wanted === this.drawn) return;
     this.drawn = wanted;
-    this.panels.forEach(({ screen }, i) => screen.draw((ctx) => this.drawScreen(ctx, i, layout, shown, counted)));
+    this.panels.forEach(({ screen }, i) => screen.draw((ctx, w, h) => this.drawScreen(ctx, w, h, i, counted)));
   },
 
-  // Where the beats go on a screen, in pixels.
-  layOutSlots(beats) {
-    const width = CONSOLE.screenWidth * 700;
-    const height = CONSOLE.screenHeight * 700;
-    const rows = Math.ceil(beats / SLOTS_PER_ROW);
-    const columns = Math.ceil(beats / rows);
-    const size = Math.min((width - 40) / columns, (height - 92) / rows, 125);
-    return { width, height, columns, size, left: (width - size * columns) / 2, top: 76 + (height - 88 - size * rows) / 2 };
+  laneX(index) { return (index - (LANES - 1) / 2) * LANE; },
+
+  drawFalling(mesh, panel, beat) {
+    const { screenY, screenHeight } = CONSOLE;
+    const line = screenY - screenHeight / 2 + FALL.line;
+    const top = screenY + screenHeight / 2 - FALL.header;
+    const perBeat = (top - line) / FALL.beats;
+    const matrix = new THREE.Matrix4();
+    const color = new THREE.Color();
+    let count = 0;
+    const add = (cell, x, y, width, height) => {
+      if (count === FALL.most) return;
+      mesh.setMatrixAt(count, matrix.makeScale(width, height, 1).setPosition(x, y, 0));
+      mesh.setColorAt(count, color);
+      mesh.geometry.attributes.cell.setX(count, cell);
+      count += 1;
+    };
+
+    if (this.judge && ['count', 'play', 'missed'].includes(this.state)) {
+      const { notes, next, holding } = this.judge;
+      notes.forEach((note, i) => {
+        if (note.panel !== panel || (i < next && note !== holding)) return;
+        // A symbol that is being held stays on the line while its bar runs out.
+        const y = Math.max(line + (this.playFrom + note.beat - beat) * perBeat, note === holding ? line : -Infinity);
+        if (y > top || y < line - FALL.line) return;
+        const x = this.laneX(note.button);
+        const wrong = this.state === 'missed' && i === next;
+        if (note.length) {
+          const end = Math.min(top, line + (this.playFrom + note.beat + note.length - beat) * perBeat);
+          color.set(wrong ? COLORS.red : LANE_COLORS[note.button]).multiplyScalar(0.45);
+          if (end > y) add(PLAIN_CELL, x, (y + end) / 2, FALL.size * 0.4, end - y);
+        }
+        color.set(wrong ? COLORS.red : LANE_COLORS[note.button]);
+        add(panel * LANES + note.button, x, y, FALL.size, FALL.size);
+      });
+    }
+    // A press in time makes the symbol on the line swell and fade.
+    for (const button of this.buttons) {
+      if (button.panelIndex !== panel || !button.hit) continue;
+      color.set(COLORS.green).multiplyScalar(button.hit);
+      const size = FALL.size * (1.7 - 0.6 * button.hit);
+      add(panel * LANES + button.index, this.laneX(button.index), line, size, size);
+    }
+    mesh.count = count;
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.instanceColor.needsUpdate = true;
+    mesh.geometry.attributes.cell.needsUpdate = true;
   },
 
-  drawScreen(ctx, panel, { width, columns, size, left, top }, shown, counted) {
+  drawScreen(ctx, width, height, panel, counted) {
     if (!this.isLive(panel) && this.state !== 'done') return;
-    const done = this.state === 'done';
-    const { notes, beats, hidden } = this.current;
+    const pixels = width / CONSOLE.screenWidth;
     const lit = '#6fe3ff';
     const dim = '#3b4a5e';
 
-    // Along the top: watch or play, the count in, and the stages.
-    const mode = { idle: PLAY_SYMBOL, show: EYE_SYMBOL, cleared: EYE_SYMBOL }[this.state] || HAND_SYMBOL;
-    if (!done) drawSymbol(ctx, mode, 24, 14, 50, this.state === 'missed' ? COLORS.red : lit);
+    // Along the top: the count in, and the stages.
+    const middle = (FALL.header / 2) * pixels;
     if (this.state === 'count') {
       for (let i = 0; i < 4; i++) {
         ctx.fillStyle = i < counted ? lit : dim;
         ctx.beginPath();
-        ctx.arc(width / 2 + (i - 1.5) * 50, 39, 15, 0, Math.PI * 2);
+        ctx.arc(width / 2 + (i - 1.5) * 50, middle, 15, 0, Math.PI * 2);
         ctx.fill();
       }
     }
     this.stages.forEach((_, i) => {
-      const x = width - 34 - (this.stages.length - 1 - i) * 42;
       ctx.lineWidth = 4;
       ctx.strokeStyle = i === this.stage ? lit : dim;
       ctx.fillStyle = i < this.stage ? COLORS.green : COLORS.background;
       ctx.beginPath();
-      ctx.arc(x, 39, 13, 0, Math.PI * 2);
+      ctx.arc(width - 34 - (this.stages.length - 1 - i) * 42, middle, 13, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     });
-    if (done) {
-      drawSymbol(ctx, 'M12 52L26 38L42 54L76 18L90 32L42 82Z', width / 2 - 70, 100, 140, COLORS.green);
+    if (this.state === 'done') {
+      drawSymbol(ctx, 'M12 52L26 38L42 54L76 18L90 32L42 82Z', width / 2 - 90, height / 2 - 75, 180, COLORS.green);
       return;
     }
 
-    const centre = (beat) => [left + (beat % columns + 0.5) * size, top + (Math.floor(beat / columns) + 0.5) * size];
-    ctx.fillStyle = '#18283a';
-    for (let beat = 0; beat < beats; beat++) {
-      const [x, y] = centre(beat);
-      ctx.fillRect(x - size / 2 + 3, y - size / 2 + 3, size - 6, size - 6);
+    // A lane for each button, and the line with the outlines that the symbols have to reach.
+    const line = height - FALL.line * pixels;
+    const size = FALL.size * pixels;
+    for (let i = 0; i < LANES; i++) {
+      const x = width / 2 + this.laneX(i) * pixels;
+      ctx.fillStyle = '#142234';
+      ctx.fillRect(x - LANE * pixels * 0.46, FALL.header * pixels, LANE * pixels * 0.92, height);
     }
-    if (this.state === 'idle' || this.state === 'cleared') return;
-
-    // A hidden sequence is only visible while it is shown, up to the beat it has reached.
-    const { next } = this.judge;
-    const missed = this.state === 'missed';
-    const covered = hidden && this.state !== 'show';
-    const taken = new Set();
-    notes.forEach((note, i) => {
-      const double = note.beat % 1 !== 0 || (notes[i + 1] && notes[i + 1].beat === note.beat + 0.5);
-      const slot = Math.floor(note.beat);
-      taken.add(slot);
-      if (note.length) taken.add(slot + 1);
-      const played = this.state !== 'show' && i < next;
-      const wrong = missed && i === next;
-      if (covered && !played && !wrong) return;
-      let [x, y] = centre(slot);
-      if (double) x += (note.beat % 1 ? 0.24 : -0.24) * size;
-      const color = wrong ? COLORS.red : played ? COLORS.green : i === shown ? lit : '#e8eef5';
-      if (note.panel !== panel) {
-        // Played on the other panel, so point at it.
-        ctx.strokeStyle = dim;
-        ctx.lineWidth = 7;
-        const way = (note.panel ? 1 : -1) * size * 0.1;
-        ctx.stroke(new Path2D(`M${x - way} ${y - size * 0.16}L${x + way} ${y}L${x - way} ${y + size * 0.16}`));
-        return;
-      }
-      const big = size * (double ? 0.42 : 0.66);
-      if (note.length) {
-        // A bar for as long as the button is held.
-        ctx.fillStyle = color;
-        ctx.globalAlpha = 0.5;
-        const [endX, endY] = centre(slot + note.length);
-        if (endY === y) {
-          ctx.fillRect(x, y - size * 0.09, endX - x, size * 0.18);
-        } else {
-          // It carries on in the next row.
-          ctx.fillRect(x, y - size * 0.09, size / 2, size * 0.18);
-          ctx.fillRect(endX - size / 2, endY - size * 0.09, size / 2, size * 0.18);
-        }
-        ctx.fillRect(endX - 5, endY - size * 0.22, 10, size * 0.44);
-        ctx.globalAlpha = 1;
-      }
-      drawSymbol(ctx, ENGINE_SYMBOLS[note.button], x - big / 2, y - big / 2, big, color);
-    });
-    if (covered) return;
-    ctx.fillStyle = dim;
-    for (let beat = 0; beat < beats; beat++) {
-      if (taken.has(beat)) continue;
-      const [x, y] = centre(beat);
-      ctx.beginPath();
-      ctx.arc(x, y, size * 0.08, 0, Math.PI * 2);
-      ctx.fill();
+    ctx.fillStyle = '#24364c';
+    ctx.fillRect(0, line - size * 0.72, width, size * 1.44);
+    const { image } = this.pictures[this.inVr ? 1 : 0].falling;
+    ctx.globalAlpha = 0.3;
+    for (let i = 0; i < LANES; i++) {
+      const x = width / 2 + this.laneX(i) * pixels - size / 2;
+      ctx.drawImage(image, (panel * LANES + i) * 128, 0, 128, 128, x, line - size / 2, size, size);
     }
+    ctx.globalAlpha = 1;
   },
 };
 
 // ---------------------------------------------------------------- the engine room
 
 const engineRoom = {
-  hint: 'Walk around the crystal · Click the buttons, or press 1 to 0 · Q and E turn · R stops the puzzle · N for a new game · Esc for menu',
+  hint: 'Walk around the crystal · Click the blue button to start, then press the keys as they reach the line · R stops · N for a new game · Esc for menu',
   start: { x: RING_CENTER.x, z: RING_CENTER.z + RING.radius - 0.9 },
   group: new THREE.Group(),
   puzzle: shutdown,                  // the one being played; more will follow it
@@ -1077,7 +1127,7 @@ const engineRoom = {
   findTarget(origin, nearReach) {
     const toExit = findDoorButton(this.exit, this.blockers, origin, nearReach);
     if (toExit) return toExit;
-    const items = [shutdown.startButton, ...shutdown.buttons];
+    const items = [shutdown.startButton];
     const point = new THREE.Vector3();
     const near = items.find(({ mesh }) => mesh.getWorldPosition(point).distanceTo(origin) < nearReach);
     const hit = near ? null : raycaster.intersectObjects([...this.blockers, ...items.map(({ mesh }) => mesh)], false)[0];
@@ -1085,29 +1135,37 @@ const engineRoom = {
     if (!item) return null;
     return {
       item,
-      timed: true,
       point: hit ? hit.point : item.mesh.getWorldPosition(new THREE.Vector3()),
-      press: (holder, time) => this.press(item, time, holder === laptopHolder ? 'mouse' : 'hand', holder),
+      press: (holder, time) => shutdown.pressStart(time),
     };
   },
 
-  press(item, time, kind, source) {
-    shutdown.lastKind = kind;
-    if (item === shutdown.startButton) shutdown.pressStart(time);
-    else shutdown.press(item, time, kind, source);
-  },
+  // While a puzzle is running, its buttons and keys do nothing else.
+  get takesButtons() { return game.room === 'engine' && shutdown.running; },
 
-  // The number keys press the buttons too, because aiming a touchpad in time is hard.
+  // A key, by its code. Says whether the puzzle used it.
   pressKey(code, time) {
-    if (code === 'Enter' && this.isNear()) this.press(shutdown.startButton, time, 'key', code);
-    const match = /^(?:Digit|Numpad)(\d)$/.exec(code);
-    const button = match && shutdown.buttons[(Number(match[1]) + 9) % 10];
-    if (button && this.isNear()) this.press(button, time, 'key', code);
+    if (code === 'Enter' && game.room === 'engine' && this.isNear()) shutdown.pressStart(time);
+    return this.takesButtons && this.pressLane(KEY_LANES, null, code, 'key', time);
   },
 
-  release(source, time) {
-    shutdown.release(source, time);
+  // A button on a controller: 'trigger', 'grip', 'A', 'B', 'X' or 'Y'.
+  pressController(handedness, name, time) {
+    return this.takesButtons && this.pressLane(HAND_LANES, handedness === 'left' ? 0 : 1, name, 'hand', time);
   },
+
+  pressLane(lanes, panel, name, kind, time) {
+    const button = shutdown.buttons.find(({ panelIndex, index }) => (
+      (panel === null || panel === panelIndex) && lanes[panelIndex][index] === name
+    ));
+    if (!button) return false;
+    shutdown.lastKind = kind;
+    shutdown.press(button, time, kind, panel === null ? name : `${panel} ${name}`);
+    return true;
+  },
+
+  releaseKey(code, time) { shutdown.release(code, time); },
+  releaseController(handedness, name, time) { shutdown.release(`${handedness === 'left' ? 0 : 1} ${name}`, time); },
 
   isNear() {
     const head = headPosition(new THREE.Vector3());
@@ -1124,6 +1182,7 @@ const engineRoom = {
     this.gate.position.set(0, DOOR.height * (1.5 - this.shutter), RING.radius + 0.06);
     this.gate.visible = this.shutter > 0;
 
+    shutdown.setPictures(renderer.xr.isPresenting);
     const time = pulse.now();
     if (inside && active) {
       pulse.volume = 0.25 + 0.75 * (this.heat.reduce((sum, heat) => sum + heat, 0) / this.heat.length);

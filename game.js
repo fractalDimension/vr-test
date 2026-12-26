@@ -17,12 +17,10 @@ const LEVELS = {
     // The engine room's shared beat. window is how many seconds early or late still counts, and
     // restart is what a mistake sends you back to: the 'stage' or the whole 'puzzle'.
     rhythm: { bpm: 70, window: 0.2, restart: 'stage' },
-    // buttons: on each panel, up to 5. hits: presses in a row to clear a stage. Each stage lists
-    // the pieces its sequence is made of, whether it is hidden while you play it back, and how
-    // often it changes over to the other panel.
+    // Each stage lists the pieces its sequence is made of, the presses in a row to clear it, and
+    // the hand that plays it: panel 0 is the left. With changes it swaps hands that many times.
     shutdown: {
-      buttons: 4, hits: 4,
-      stages: [{ pieces: ['tap', 'rest'] }, { pieces: ['tap', 'rest'], hidden: true }],
+      stages: [{ pieces: ['tap', 'rest'], hits: 6, panel: 1 }, { pieces: ['tap', 'rest'], hits: 9, panel: 0 }],
     },
   },
   medium: {
@@ -32,11 +30,10 @@ const LEVELS = {
     scanner: { boxes: 4, chunks: 5, sharedViews: 1 }, // sharedViews: outlines each decoy has in common
     rhythm: { bpm: 90, window: 0.15, restart: 'stage' },
     shutdown: {
-      buttons: 4, hits: 6,
       stages: [
-        { pieces: ['tap', 'rest'] },
-        { pieces: ['tap', 'rest', 'double'], hidden: true },
-        { pieces: ['tap', 'double'], hidden: true, changes: 1 },
+        { pieces: ['tap', 'rest'], hits: 8, panel: 1 },
+        { pieces: ['tap', 'rest', 'double'], hits: 12, panel: 0 },
+        { pieces: ['tap', 'rest', 'double'], hits: 14, changes: 2 },
       ],
     },
   },
@@ -47,11 +44,10 @@ const LEVELS = {
     scanner: { boxes: 5, chunks: 6, sharedViews: 2 },
     rhythm: { bpm: 110, window: 0.11, restart: 'puzzle' },
     shutdown: {
-      buttons: 5, hits: 8,
       stages: [
-        { pieces: ['tap', 'rest', 'double'] },
-        { pieces: ['tap', 'rest', 'double', 'hold'], hidden: true },
-        { pieces: ['tap', 'double', 'hold'], hidden: true, changes: 2 },
+        { pieces: ['tap', 'rest', 'double'], hits: 10, panel: 1 },
+        { pieces: ['tap', 'rest', 'double', 'hold'], hits: 14, panel: 0 },
+        { pieces: ['tap', 'rest', 'double', 'hold'], hits: 18, changes: 4 },
       ],
     },
   },
@@ -2704,16 +2700,12 @@ canvas.addEventListener('mousedown', (event) => {
   if (!playing) return;
   if (event.button === 2) useSecondButton();
   if (event.button !== 0) return;
-  // A timed press has to count at once, not when the mouse button comes up.
-  const timed = laptopHolder.target && laptopHolder.target.timed;
-  if (dragToLook && !timed) drag = { moved: 0 };
+  if (dragToLook) drag = { moved: 0 };
   else useMainButton(event.timeStamp / 1000);
 });
 
 document.addEventListener('mouseup', (event) => {
-  if (event.button !== 0) return;
-  engineRoom.release(laptopHolder, event.timeStamp / 1000);
-  if (!drag) return;
+  if (event.button !== 0 || !drag) return;
   if (drag.moved < 6) useMainButton();
   drag = null;
 });
@@ -2722,18 +2714,19 @@ canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
 document.addEventListener('keydown', (event) => {
   if (!playing || event.ctrlKey || event.metaKey || event.altKey) return;
-  keys.add(event.code);
+  // Keys that a running puzzle uses do nothing else, not even while they repeat.
+  if (!event.repeat && engineRoom.pressKey(event.code, event.timeStamp / 1000)) keys.delete(event.code);
+  else if (!(event.repeat && engineRoom.takesButtons)) keys.add(event.code);
   if (event.code.startsWith('Arrow') || event.code === 'Space') event.preventDefault();
   if (event.repeat) return;
   if (event.code === 'KeyR') resetPuzzle();
-  if (event.code === 'KeyN') newGame();
+  if (event.code === 'KeyN' && !engineRoom.takesButtons) newGame();
   if (event.code === 'KeyF') useSecondButton();
-  if (game.room === 'engine') engineRoom.pressKey(event.code, event.timeStamp / 1000);
   if (event.code === 'Escape' && dragToLook) showMenu();
 });
 document.addEventListener('keyup', (event) => {
   keys.delete(event.code);
-  engineRoom.release(event.code, event.timeStamp / 1000);
+  engineRoom.releaseKey(event.code, event.timeStamp / 1000);
 });
 window.addEventListener('blur', () => keys.clear());
 
@@ -2777,9 +2770,15 @@ const hands = [0, 1].map((index) => {
 
   const hand = createHolder(space, new THREE.Vector3(0, 0, -0.2), 0.1);
   Object.assign(hand, { body, line, source: null, turned: false, resetPressed: false, reading: false, newGameHeld: 0, buttons: new Set() });
+  // For the two buttons above the stick: whether each is down, and whether a puzzle used that press.
+  Object.assign(hand, { wasDown: [false, false], taken: [false, false] });
 
   // The object stays held while either the grip or the trigger is down.
   const press = (button) => {
+    if (hand.source && engineRoom.pressController(hand.source.handedness, button, performance.now() / 1000)) {
+      vibrate(hand);
+      return;
+    }
     const atDoorButton = hand.target && hand.target.button;
     if (button === 'trigger' && game.room === 'cargo' && game.type.scan && isScannerHand(hand) && !atDoorButton) {
       game.type.scan(space);
@@ -2791,7 +2790,7 @@ const hands = [0, 1].map((index) => {
   };
   const letGo = (button) => {
     hand.buttons.delete(button);
-    engineRoom.release(hand, performance.now() / 1000);
+    if (hand.source) engineRoom.releaseController(hand.source.handedness, button, performance.now() / 1000);
     if (hand.buttons.size === 0) release(hand, trailVelocity(hand));
   };
   space.addEventListener('selectstart', () => press('trigger'));
@@ -2831,14 +2830,28 @@ function updateHeadset(dt) {
     } else if (Math.abs(x) < 0.3) {
       hand.turned = false;
     }
-    const lowerButton = Boolean(gamepad.buttons[4] && gamepad.buttons[4].pressed);
+    const [lowerDown, upperDown] = [4, 5].map((i) => Boolean(gamepad.buttons[i] && gamepad.buttons[i].pressed));
+    // A running puzzle takes these buttons for itself.
+    const names = hand.source.handedness === 'left' ? ['X', 'Y'] : ['A', 'B'];
+    [lowerDown, upperDown].forEach((down, i) => {
+      if (down === hand.wasDown[i]) return;
+      hand.wasDown[i] = down;
+      if (!down) {
+        engineRoom.releaseController(hand.source.handedness, names[i], performance.now() / 1000);
+        hand.taken[i] = false;
+      } else if (engineRoom.pressController(hand.source.handedness, names[i], performance.now() / 1000)) {
+        hand.taken[i] = true;
+        vibrate(hand);
+      }
+    });
+    const lowerButton = lowerDown && !hand.taken[0];
     hand.reading = lowerButton && hand.source.handedness === 'left';
     const resetPressed = lowerButton && !hand.reading;
     if (resetPressed && !hand.resetPressed) resetPuzzle();
     hand.resetPressed = resetPressed;
     // A new puzzle needs a one second hold, so a stray press cannot lose your progress.
     const wasHeld = hand.newGameHeld;
-    hand.newGameHeld = gamepad.buttons[5] && gamepad.buttons[5].pressed ? wasHeld + dt : 0;
+    hand.newGameHeld = upperDown && !hand.taken[1] ? wasHeld + dt : 0;
     if (wasHeld < 1 && hand.newGameHeld >= 1) newGame();
   }
 }
