@@ -431,8 +431,8 @@ const PISTON_RISE = 1.5;             // beats a piston takes to reach the ring
 // its own beats. The pattern has taps strokes, some of them double, and rests in between.
 // A piston never strokes twice in a row, so that it has time to come down.
 function createPistonsStage({ count, taps, rests = 0, doubles = 0, loops }, random) {
-  // The middle two first, then one on the outside. Two pistons are one for each hand.
-  const pistons = [1, 2, ...shuffle([0, 3], random)].slice(0, count).sort();
+  // They come in pairs, one for each hand: the outer two first, and then the inner two.
+  const pistons = [0, 3, 1, 2].slice(0, count).sort();
   let order;
   do {
     // Everyone gets a turn, and the rest is chance.

@@ -95,39 +95,9 @@ function drawSymbol(ctx, path, x, y, size, color) {
   ctx.restore();
 }
 
-// The picture of a lane, in white and dark, to be tinted.
-function drawLaneSymbol(ctx, name, hand, x, y, size) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(size / 100, size / 100);
-  ctx.fillStyle = '#ffffff';
-  // A round button, trigger or grip on the controller, or a square key.
-  const side = hand ? 'R' : 'L';
-  let label = name.slice(-1);
-  if (name === 'trigger') {
-    // Shaped like the trigger from the front: wide at the top and narrower where the finger pulls.
-    label = `${side}T`;
-    ctx.fill(new Path2D('M4 34Q4 4 34 4H66Q96 4 96 34L84 82Q80 96 66 96H34Q20 96 16 82Z'));
-  } else if (name === 'grip') {
-    // A long bar.
-    label = `${side}G`;
-    ctx.fill(new Path2D('M20 20H80Q99 20 99 50Q99 80 80 80H20Q1 80 1 50Q1 20 20 20Z'));
-  } else {
-    ctx.beginPath();
-    if (name.length === 1) ctx.arc(50, 50, 46, 0, Math.PI * 2);
-    else ctx.rect(6, 6, 88, 88);
-    ctx.fill();
-  }
-  ctx.fillStyle = '#0d1826';
-  ctx.font = font(label.length > 1 ? 46 : 66, 800);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label, 50, name === 'trigger' ? 50 : 54);
-  ctx.restore();
-}
-
-// All of them in one image, with a tile behind each for the buttons on the console.
-function createLaneTexture(lanes, tiles) {
+// The pictures of the keys, in white and dark, to be tinted. With tiles, each has one behind it, for
+// the buttons on the console.
+function createKeyTexture(tiles) {
   return createTexture(1024, 256, (ctx) => {
     if (tiles) {
       ctx.fillStyle = '#4b5a6c';
@@ -140,11 +110,17 @@ function createLaneTexture(lanes, tiles) {
       ctx.lineWidth = 6;
       if (tiles) ctx.strokeRect(x + 5, y + 5, 118, 118);
     };
-    const inset = tiles ? 24 : 5;
-    lanes.flat().forEach((name, cell) => {
+    const size = tiles ? 70 : 104;
+    ctx.font = font(size * 0.75, 800);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    KEY_LANES.flat().forEach((code, cell) => {
       const [x, y] = at(cell);
       addTile(cell);
-      drawLaneSymbol(ctx, name, Math.floor(cell / LANES), x + inset, y + inset, 128 - inset * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x + 64 - size / 2, y + 64 - size / 2, size, size);
+      ctx.fillStyle = '#0d1826';
+      ctx.fillText(code.slice(-1), x + 64, y + 64 + size * 0.05);
     });
     addTile(START_CELL);
     drawSymbol(ctx, PLAY_SYMBOL, at(START_CELL)[0] + 26, at(START_CELL)[1] + 26, 76, '#ffffff');
@@ -657,13 +633,11 @@ const pulse = {
   },
 };
 
-// The pictures of the buttons to press: keys first, then controller buttons. Made once, for all puzzles.
-let madePictures = null;
-function lanePictures() {
-  madePictures = madePictures || [KEY_LANES, HAND_LANES].map((lanes) => ({
-    tiles: createLaneTexture(lanes, true), falling: createLaneTexture(lanes, false),
-  }));
-  return madePictures;
+// The pictures of the keys. Made once, for all puzzles.
+let madeKeyPictures = null;
+function keyPictures() {
+  madeKeyPictures = madeKeyPictures || { tiles: createKeyTexture(true), falling: createKeyTexture(false) };
+  return madeKeyPictures;
 }
 
 // ---------------------------------------------------------------- pictures of a controller
@@ -852,7 +826,7 @@ const rhythmPuzzle = {
   // fade in below the height called top.
   addSymbols(place, top, most) {
     const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
-      uniforms: { shapes: { value: lanePictures()[0].falling }, top: { value: top } },
+      uniforms: { shapes: { value: keyPictures().falling }, top: { value: top } },
       transparent: true,
       depthWrite: false,
       vertexShader: `
@@ -901,7 +875,7 @@ const rhythmPuzzle = {
       if (front) uv.setXY(i, ((cell % 8) + uv.getX(i)) / 8, (1 - Math.floor(cell / 8) + uv.getY(i)) / 2);
       else uv.setXY(i, 0.99, 0.1);
     }
-    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map: lanePictures()[0].tiles }));
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map: keyPictures().tiles }));
     mesh.position.set(x, y, 0.025);
     board.add(mesh);
     return { mesh, pressed: 0, flash: 0, hit: 0, flashColor: new THREE.Color() };
@@ -911,10 +885,7 @@ const rhythmPuzzle = {
   setPictures(inVr) {
     if (this.inVr === inVr) return;
     this.inVr = inVr;
-    const { tiles, falling } = lanePictures()[inVr ? 1 : 0];
-    for (const { mesh } of [this.startButton, ...this.buttons]) {
-      if (mesh) mesh.material.map = tiles;
-    }
+    const { falling } = inVr ? controllerPictures() : keyPictures();
     for (const symbols of this.symbols) symbols.material.uniforms.shapes.value = falling;
   },
 
@@ -1188,7 +1159,7 @@ const shutdown = {
   // Keys on a laptop, and a controller for each hand in the headset.
   setPictures(inVr) {
     if (this.inVr === inVr) return;
-    this.inVr = inVr;
+    super.setPictures(inVr);
     for (const button of this.buttons) {
       const { geometry, map, x, y, tint } = button.looks[inVr ? 1 : 0];
       button.mesh.geometry = geometry;
@@ -1199,8 +1170,6 @@ const shutdown = {
     for (const mesh of this.figures) mesh.visible = inVr;
     // The start button makes room for the controller.
     this.startButton.mesh.position.set(inVr ? -0.36 : 0, inVr ? 0 : -0.15, 0.025);
-    const falling = inVr ? controllerPictures().falling : lanePictures()[0].falling;
-    for (const symbols of this.symbols) symbols.material.uniforms.shapes.value = falling;
   },
 
   // ---- what this puzzle does its own way
@@ -1357,7 +1326,7 @@ const shutdown = {
     ctx.fillStyle = '#24364c';
     const band = FALL.size * pixels * 1.44;
     ctx.fillRect(0, line - band / 2, width, band);
-    const { image } = this.inVr ? controllerPictures().falling : lanePictures()[0].falling;
+    const { image } = (this.inVr ? controllerPictures() : keyPictures()).falling;
     const cell = image.width / 8;
     ctx.globalAlpha = 0.3;
     for (let i = 0; i < LANES; i++) {
@@ -1378,11 +1347,12 @@ const PISTON = {
   z: -0.24,
   low: 0.93, ring: 1.36,             // the height of a cap at rest, and at the ring
   cap: 0.078, thick: 0.1,
-  symbol: 0.092,
+  symbol: 0.092, controllerSymbol: 0.17, // the size of a key, and of a picture of a controller
   tones: [196, 262, 330, 392],
 };
 const PISTON_KEYS = [['KeyD', 'KeyF'], ['KeyJ', 'KeyK']];
-const PISTON_BUTTONS = [['grip', 'trigger'], ['trigger', 'grip']];
+// The hands mirror each other, with the triggers on the outside. More pistons would come in pairs too.
+const PISTON_BUTTONS = [['trigger', 'grip'], ['grip', 'trigger']];
 
 const pistons = {
   __proto__: rhythmPuzzle,
@@ -1481,7 +1451,8 @@ const pistons = {
     const color = new THREE.Color();
     const matrix = new THREE.Matrix4();
     const pictures = (this.inVr ? HAND_LANES : KEY_LANES).flat();
-    const { z, low, ring, cap, thick, symbol } = PISTON;
+    const { z, low, ring, cap, thick } = PISTON;
+    const symbol = this.inVr ? PISTON.controllerSymbol : PISTON.symbol;
     const stroke = ring - low;
     let labels = 0;
 
@@ -1493,6 +1464,8 @@ const pistons = {
       const isWrong = Boolean(wrong) && wrong.panel * 2 + wrong.button === i;
       const { height, double } = moving && live ? pistonAt(strokes, i, isWrong ? Math.min(at, wrong.beat) : at) : { height: 0, double: false };
       const x = this.pistonX(i);
+      const name = (this.inVr ? this.handLanes : this.keyLanes)[button.panelIndex][button.index];
+      const lane = this.inVr ? PART_COLORS[partOf(name)] : LANE_COLORS[i];
       const top = low + height * stroke;
       this.metal.setMatrixAt(4 + i, matrix.copy(placed(x, (0.7 + top) / 2, z, 0.034, top - 0.7, 0.034)));
       this.metal.setColorAt(4 + i, color.set(live ? 0xc9c2cc : 0x4d4a55));
@@ -1502,14 +1475,12 @@ const pistons = {
         const y = top - k * 0.5 * stroke / PISTON_RISE;
         const shown = k === 0 || double;
         this.metal.setMatrixAt(8 + k * 4 + i, matrix.copy(shown ? placed(x, y, z, cap, thick, cap) : placed(x, y, z, 0, 0, 0)));
-        const lane = LANE_COLORS[i];
-        color.set(isWrong ? COLORS.red : lane).multiplyScalar(live ? 0.42 : 0.12);
+        // Darker behind the pictures of a controller, which have more to show than a key.
+        color.set(isWrong ? COLORS.red : lane).multiplyScalar(!live ? 0.12 : this.inVr ? 0.2 : 0.42);
         this.metal.setColorAt(8 + k * 4 + i, color);
         if (!shown || !live) return;
         this.labels.setMatrixAt(labels, matrix.makeScale(symbol, symbol, 1).setPosition(x, y, 0));
         this.labels.setColorAt(labels, color.set(isWrong ? COLORS.red : lane));
-        const lanes = this.inVr ? this.handLanes : this.keyLanes;
-        const name = lanes[button.panelIndex][button.index];
         this.labels.geometry.attributes.cell.setX(labels, pictures.indexOf(name, button.panelIndex * LANES));
         labels += 1;
       });
