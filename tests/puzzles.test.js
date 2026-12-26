@@ -150,13 +150,13 @@ for (const [level, settings] of Object.entries(SHUTDOWN)) {
 }
 
 const PISTONS = {
-  easy: [{ count: 2, taps: 2, loops: 3 }, { count: 3, taps: 3, rests: 1, loops: 3 }],
+  easy: [{ count: 2, taps: 2, loops: 3 }, { count: 4, taps: 4, rests: 1, loops: 2 }],
   medium: [
-    { count: 2, taps: 4, rests: 1, loops: 2 }, { count: 3, taps: 4, rests: 1, loops: 3 },
+    { count: 2, taps: 4, rests: 1, loops: 2 }, { count: 4, taps: 4, rests: 1, loops: 3 },
     { count: 4, taps: 6, rests: 1, doubles: 1, loops: 2 },
   ],
   hard: [
-    { count: 2, taps: 4, rests: 1, doubles: 1, loops: 2 }, { count: 3, taps: 6, rests: 1, doubles: 1, loops: 2 },
+    { count: 2, taps: 4, rests: 1, doubles: 1, loops: 2 }, { count: 4, taps: 6, rests: 1, doubles: 1, loops: 2 },
     { count: 4, taps: 7, rests: 1, doubles: 2, loops: 2 },
   ],
 };
@@ -167,7 +167,7 @@ for (const [level, stages] of Object.entries(PISTONS)) {
       createPistonsPuzzle({ stages }, createRandom(seed)).forEach(({ pistons, strokes, notes }, i) => {
         const { count, taps, rests = 0, doubles = 0, loops } = stages[i];
         assert.strictEqual(new Set(pistons).size, count);
-        assert.ok(pistons.includes(1) && pistons.includes(2), 'one for each hand');
+        assert.ok(pistons.every((piston) => pistons.includes(3 - piston)), 'the hands mirror each other');
         assert.deepStrictEqual([...new Set(strokes.map(({ piston }) => piston))].sort(), pistons);
         assert.strictEqual(notes.length, (taps + doubles) * loops);
         // The pattern repeats.
