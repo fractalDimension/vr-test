@@ -127,7 +127,8 @@ function addWallWithOpening(color, width, thickness, left, right, bottom, top) {
 function buildRoom() {
   const { x, z, height } = ROOM;
   const wall = 0x8796a8;
-  const trim = 0x4c5b70;
+  const trim = 0x74839a;       // close to the walls, so nothing in the room looks like a power cable
+  const frame = 0x4c5b70;
   const middle = height / 2;
   const outerX = x + WALL / 2;
   const outerZ = z + WALL / 2;
@@ -148,9 +149,9 @@ function buildRoom() {
     mesh.position.set(-x, 0, 0);
     mesh.rotation.y = Math.PI / 2;
     // Frame, and one bar across the glass.
-    for (const edge of [bottom, top]) addBox(trim, -x, edge, SPACE_WINDOW.z, 0.12, 0.1, SPACE_WINDOW.width + 0.1, false);
-    for (const edge of [far, near]) addBox(trim, -x, SPACE_WINDOW.y, edge, 0.12, SPACE_WINDOW.height, 0.1, false);
-    addBox(trim, -x - 0.15, SPACE_WINDOW.y, SPACE_WINDOW.z + 0.5, 0.06, SPACE_WINDOW.height, 0.06, false);
+    for (const edge of [bottom, top]) addBox(frame, -x, edge, SPACE_WINDOW.z, 0.12, 0.1, SPACE_WINDOW.width + 0.1, false);
+    for (const edge of [far, near]) addBox(frame, -x, SPACE_WINDOW.y, edge, 0.12, SPACE_WINDOW.height, 0.1, false);
+    addBox(frame, -x - 0.15, SPACE_WINDOW.y, SPACE_WINDOW.z + 0.5, 0.06, SPACE_WINDOW.height, 0.06, false);
   }
   addBox(wall, outerX, middle, 0, WALL, height, z * 2);
   addBox(wall, 0, middle, outerZ, x * 2, height, WALL);
@@ -163,19 +164,18 @@ function buildRoom() {
   );
   addBox(0x39465a, 0, middle, farZ, x * 2, height, WALL);
 
-  // Skirting, a coloured band, ribs and ceiling lights.
+  // Skirting, ribs and ceiling lights.
   for (const side of [-1, 1]) {
     addBox(trim, side * (x - 0.03), 0.15, 0, 0.06, 0.3, z * 2, false);
-    addBox(0xe08a3c, side * (x - 0.02), 1.1, 0, 0.04, 0.08, z * 2, false);
     for (const at of [-3.2, 0.9, 3.2]) addBox(trim, side * (x - 0.08), middle, at, 0.16, height, 0.22, false);
     addBox(new THREE.Color(14, 14, 14), side * 1.8, height - 0.03, 0, 0.35, 0.06, 5.5, false);
   }
   addBox(trim, (-x + doorLeft - 0.18) / 2, 0.15, -z + 0.03, x + doorLeft - 0.18, 0.3, 0.06, false);
   // Door frame.
   for (const side of [-1, 1]) {
-    addBox(0xe0a93c, DOOR.x + side * (DOOR.width / 2 + 0.09), DOOR.height / 2, -z + 0.05, 0.18, DOOR.height, 0.1, false);
+    addBox(0xd5deea, DOOR.x + side * (DOOR.width / 2 + 0.09), DOOR.height / 2, -z + 0.05, 0.18, DOOR.height, 0.1, false);
   }
-  addBox(0xe0a93c, DOOR.x, DOOR.height + 0.09, -z + 0.05, DOOR.width + 0.36, 0.18, 0.1, false);
+  addBox(0xd5deea, DOOR.x, DOOR.height + 0.09, -z + 0.05, DOOR.width + 0.36, 0.18, 0.1, false);
 
   // Big containers in the corners.
   addContainer(0x62b4bd, -3.6, 0.6, 3.1, 1.6, 1.2, 1.4);
@@ -408,7 +408,7 @@ const door = {
 };
 door.mesh = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, DOOR.height, 0.1), material(0xa9b8cc));
 {
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, 0.12, 0.11), material(0xe0a93c));
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, 0.12, 0.11), material(0x8c9db3));
   door.mesh.add(stripe);
   door.mesh.position.set(DOOR.x, DOOR.height / 2, -ROOM.z - 0.08);
   door.sign.mesh.position.set(DOOR.x, DOOR.height + 0.4, -ROOM.z + 0.03);
@@ -933,7 +933,7 @@ const powerPuzzle = {
 
     const powered = new THREE.Color(game.solved ? COLORS.green : COLORS.amber);
     const unpowered = new THREE.Color(0x9aa8ba);
-    const idleCable = new THREE.Color(0x36445a);
+    const idleCable = new THREE.Color(0x141c28);
     const counts = { straight: 0, corner: 0 };
     tiles.forEach(({ kind, turns }, i) => {
       const gap = turns - this.shown[i];
@@ -987,11 +987,12 @@ const SCANNER = {
   fadeTime: 1,                       // and takes this long to fade
 };
 
-// Where the stands go, with room to walk around each one.
+// Where the stands go, around the pedestal in the middle, with room to walk around each one.
+const PEDESTAL = { x: 0, z: -0.3, height: 0.8 };
 const STANDS = {
-  3: [[-1.5, -1], [0, 0.3], [1.5, -1]],
-  4: [[-1.5, -1.5], [1.5, -1.5], [-1.5, 0.9], [1.5, 0.9]],
-  5: [[-1.5, -1.5], [1.5, -1.5], [0, -0.3], [-1.5, 0.9], [1.5, 0.9]],
+  3: [[-1.7, -1.4], [1.7, -1.4], [0, 1.6]],
+  4: [[-1.7, -1.6], [1.7, -1.6], [-1.7, 0.8], [1.7, 0.8]],
+  5: [[-1.7, -1.6], [1.7, -1.6], [-1.7, 0.7], [1.7, 0.7], [0, 1.6]],
 };
 
 // Outlines of the six-sided crystals from bottom to top: distance from the middle, then height.
@@ -1012,9 +1013,18 @@ function createCrystalGeometry({ solid, cells, turns }) {
   } else {
     const chunk = 0.105;
     const middle = [0, 1, 2].map((axis) => Math.max(...cells.map((cell) => cell[axis])) / 2);
+    const taken = new Set(cells.map((cell) => cell.join()));
     const points = cells.flatMap((cell) => {
       const [x, y, z] = cell.map((value, axis) => (value - middle[axis]) * chunk);
-      return [...new THREE.BoxGeometry(chunk, chunk, chunk).toNonIndexed().translate(x, y, z).attributes.position.array];
+      const box = new THREE.BoxGeometry(chunk, chunk, chunk).toNonIndexed();
+      const { position, normal } = box.attributes;
+      const kept = [];
+      for (let i = 0; i < position.count; i++) {
+        // Leave out sides that touch another chunk.
+        const next = [cell[0] + normal.getX(i), cell[1] + normal.getY(i), cell[2] + normal.getZ(i)];
+        if (!taken.has(next.join())) kept.push(position.getX(i) + x, position.getY(i) + y, position.getZ(i) + z);
+      }
+      return kept;
     });
     geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
   }
@@ -1068,13 +1078,84 @@ function paintOutlines(texture, geometry) {
   texture.needsUpdate = true;
 }
 
+// A crystal floating in a beam of light. It has no lights of its own to work out, and only the
+// surface nearest the player is drawn, so it stays cheap and its shape stays easy to read.
+function createHologram() {
+  const group = new THREE.Group();
+  const time = { value: 0 };
+  const glow = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide };
+
+  const crystal = new THREE.Group();
+  crystal.position.y = 0.78;
+  crystal.scale.setScalar(1.9);
+  // Drawn first and invisible, this hides the far sides from the two that follow.
+  const mask = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
+    colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
+  }));
+  const surface = new THREE.Mesh(mask.geometry, new THREE.ShaderMaterial({
+    ...glow,
+    uniforms: { time },
+    vertexShader: `
+      varying vec3 vNormalSeen;
+      varying float vHeight;
+      void main() {
+        vNormalSeen = normalize(normalMatrix * normal);
+        vec4 place = modelMatrix * vec4(position, 1.0);
+        vHeight = place.y;
+        gl_Position = projectionMatrix * viewMatrix * place;
+      }`,
+    fragmentShader: `
+      uniform float time;
+      varying vec3 vNormalSeen;
+      varying float vHeight;
+      void main() {
+        // Each side gets its own brightness, crossed by scan lines that drift upwards.
+        float side = 0.25 + 0.4 * abs(dot(vNormalSeen, normalize(vec3(0.5, 0.8, 0.35))));
+        float lines = 0.72 + 0.28 * step(0.45, fract(vHeight * 45.0 - time * 0.8));
+        float flicker = 0.96 + 0.04 * sin(time * 23.0);
+        gl_FragColor = vec4(vec3(0.25, 0.8, 1.0) * side * lines * flicker, 1.0);
+      }`,
+  }));
+  const edges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xa8f0ff }));
+  crystal.add(mask, surface, edges);
+
+  // The beam, fading out towards the top.
+  const beamGeometry = new THREE.CylinderGeometry(0.42, 0.13, 0.75, 20, 1, true).translate(0, 0.395, 0);
+  const heights = beamGeometry.attributes.position;
+  const shades = [];
+  for (let i = 0; i < heights.count; i++) {
+    const shade = heights.getY(i) > 0.4 ? 0 : 0.07;
+    shades.push(shade * 0.25, shade * 0.8, shade);
+  }
+  beamGeometry.setAttribute('color', new THREE.Float32BufferAttribute(shades, 3));
+  const beam = new THREE.Mesh(beamGeometry, new THREE.MeshBasicMaterial({ ...glow, vertexColors: true }));
+  const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.03, 20), new THREE.MeshBasicMaterial({ color: 0x7fe3ff }));
+  lens.position.y = 0.015;
+  group.add(crystal, beam, lens);
+
+  return {
+    group,
+    show(geometry) {
+      mask.geometry.dispose();
+      edges.geometry.dispose();
+      mask.geometry = surface.geometry = geometry;
+      edges.geometry = new THREE.EdgesGeometry(geometry, 10);
+    },
+    update(dt) {
+      time.value += dt;
+      crystal.rotation.set(0.35, crystal.rotation.y + dt * 0.6, 0);
+      crystal.position.y = 0.78 + Math.sin(time.value * 1.3) * 0.02;
+    },
+  };
+}
+
 const scannerPuzzle = {
   title: 'Find the crystal',
   solvedTitle: 'Crystal loaded',
   hint: 'Click to scan · Q and E to walk around a box · F to pick up or put down a box · N for a new puzzle · Esc for menu',
   headsetHelp: ['Right trigger: scan a box', 'Hold grip: pick up a box', 'Let go over the pad: load it'],
   highlight: 0x0c1622,               // faint, so the outlines stay clear
-  start: { x: 0, z: 2.3 },
+  start: { x: 0, z: 2.8 },
   group: new THREE.Group(),
   objects: [],
   pads: [],
@@ -1092,6 +1173,7 @@ const scannerPuzzle = {
     const places = STANDS[boxes];
     this.solids = [
       ...places.map(([x, z]) => createBox(0x55657c, x, SCANNER.standHeight / 2, z, 0.46, SCANNER.standHeight, 0.46)),
+      createBox(0x3b4759, PEDESTAL.x, PEDESTAL.height / 2, PEDESTAL.z, 0.44, PEDESTAL.height, 0.44),
       createBox(0x3b4759, SCANNER.padX, 0.3, RACK.z, 0.8, 0.6, RACK.depth),
     ];
     this.furniture = drawBoxes(this.solids, new THREE.MeshLambertMaterial());
@@ -1130,11 +1212,9 @@ const scannerPuzzle = {
       return Object.assign(box, { name, outlines });
     });
 
-    // The wanted crystal, turning in front of the screen.
-    this.sample = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ color: 0x7fe3ff, side: THREE.DoubleSide }));
-    this.sample.position.set(RACK.x + 1.12, 2.45, -ROOM.z + 0.5);
-    this.sample.scale.setScalar(1.7);
-    group.add(this.sample);
+    this.hologram = createHologram();
+    this.hologram.group.position.set(PEDESTAL.x, PEDESTAL.height, PEDESTAL.z);
+    group.add(this.hologram.group);
 
     // What the scanner paints: one flat square, laid over the side of the box that was scanned.
     // It has no lights and is only drawn during a scan, so it is cheap.
@@ -1204,8 +1284,7 @@ const scannerPuzzle = {
       const geometry = createCrystalGeometry(crystal);
       paintOutlines(this.objects[i].outlines, geometry);
       if (i !== this.puzzle.answer) return;
-      this.sample.geometry.dispose();
-      this.sample.geometry = createCrystalGeometry({ ...crystal, turns: [0, 0, 0] });
+      this.hologram.show(createCrystalGeometry({ ...crystal, turns: [0, 0, 0] }));
     });
   },
 
@@ -1297,7 +1376,7 @@ const scannerPuzzle = {
 
   update(holders, dt) {
     this.holdModel();
-    this.sample.rotation.set(0.45, this.sample.rotation.y + dt * 0.6, 0);
+    this.hologram.update(dt);
 
     this.rejectedFor = Math.max(0, this.rejectedFor - dt);
     let color = 0x223044;
@@ -1324,11 +1403,10 @@ const scannerPuzzle = {
     ctx.fillStyle = COLORS.text;
     ctx.font = font(38);
     [
-      'One box holds this crystal.',
-      'Scan the boxes from more than',
-      'one side to see their outlines.',
-      'Put the right box on the',
-      'loading pad by the wall.',
+      'One box holds the crystal shown by the hologram.',
+      'Scan the boxes from more than one side',
+      'to see the outlines of what is inside.',
+      'Put the right box on the loading pad.',
     ].forEach((line, i) => ctx.fillText(line, 48, 150 + i * 54));
   },
 
