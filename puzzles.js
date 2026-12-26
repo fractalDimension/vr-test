@@ -85,4 +85,83 @@ function createMatchPuzzle(count, random) {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = { createRandom, shuffle, permutations, createMatchPuzzle };
+// The routing puzzle: turn the tiles until a line runs from the left edge to the right edge.
+//
+// Tiles are listed row by row from the top left. Each has a kind, which says which edges its
+// line joins, and a number of quarter turns clockwise. Edges are numbered clockwise from the top.
+const TILE_EDGES = { straight: [1, 3], corner: [0, 1] };
+const EDGE_STEPS = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // column and row change across each edge
+const RIGHT = 1;
+const LEFT = 3;
+
+const tileEdges = ({ kind, turns }) => TILE_EDGES[kind].map((edge) => (edge + turns) % 4);
+
+// Follows the line in from the left. Returns the tiles it reaches, and whether it gets out on the right.
+function traceRoute({ columns, rows, startRow, endRow, tiles }) {
+  const reached = [];
+  let column = 0;
+  let row = startRow;
+  let from = LEFT;
+  for (;;) {
+    const index = row * columns + column;
+    const edges = tileEdges(tiles[index]);
+    if (!edges.includes(from) || reached.includes(index)) return { reached, complete: false };
+    reached.push(index);
+    const out = edges.find((edge) => edge !== from);
+    if (out === RIGHT && column === columns - 1 && row === endRow) return { reached, complete: true };
+    column += EDGE_STEPS[out][0];
+    row += EDGE_STEPS[out][1];
+    if (column < 0 || column >= columns || row < 0 || row >= rows) return { reached, complete: false };
+    from = (out + 2) % 4;
+  }
+}
+
+// A bigger grid makes a harder puzzle. It is built around a finished winding line, so it can
+// always be solved; solution holds the turns that do it.
+function createRoutePuzzle(columns, rows, random) {
+  const pick = (count) => Math.floor(random() * count);
+  for (;;) {
+    const startRow = pick(rows);
+    const endRow = pick(rows);
+    // Wander from the left edge until the line leaves on the right or gets stuck.
+    const path = new Map();
+    let column = 0;
+    let row = startRow;
+    let from = LEFT;
+    let finished = false;
+    while (!finished) {
+      const exits = shuffle([0, 1, 2, 3], random).filter((edge) => {
+        if (edge === from) return false;
+        const x = column + EDGE_STEPS[edge][0];
+        const y = row + EDGE_STEPS[edge][1];
+        if (x === columns) return row === endRow;
+        return x >= 0 && y >= 0 && y < rows && !path.has(y * columns + x);
+      });
+      if (!exits.length) break;
+      const out = exits[0];
+      const kind = (from + 2) % 4 === out ? 'straight' : 'corner';
+      const turns = [0, 1, 2, 3].find((n) => {
+        const edges = tileEdges({ kind, turns: n });
+        return edges.includes(from) && edges.includes(out);
+      });
+      path.set(row * columns + column, { kind, turns });
+      column += EDGE_STEPS[out][0];
+      row += EDGE_STEPS[out][1];
+      from = (out + 2) % 4;
+      finished = column === columns;
+    }
+    // Long enough to wind about, but leaving some tiles that lead nowhere.
+    if (!finished || path.size < columns + 3 || path.size > columns * rows - 3) continue;
+
+    const finishedTiles = Array.from({ length: columns * rows }, (_, i) => path.get(i)
+      || { kind: random() < 0.6 ? 'corner' : 'straight', turns: pick(4) });
+    const tiles = finishedTiles.map(({ kind }) => ({ kind, turns: pick(4) }));
+    const puzzle = { columns, rows, startRow, endRow, tiles, solution: finishedTiles.map(({ turns }) => turns) };
+    const { reached, complete } = traceRoute(puzzle);
+    if (!complete && reached.length <= 2) return puzzle;
+  }
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = { createRandom, shuffle, permutations, createMatchPuzzle, createRoutePuzzle, traceRoute };
+}

@@ -3,7 +3,9 @@
 // Run with: node --test tests/*.test.js
 const test = require('node:test');
 const assert = require('node:assert');
-const { createRandom, permutations, createMatchPuzzle } = require('../puzzles.js');
+const {
+  createRandom, permutations, createMatchPuzzle, createRoutePuzzle, traceRoute,
+} = require('../puzzles.js');
 
 for (const count of [3, 4, 5, 6]) {
   test(`every ${count} pad puzzle has exactly one answer`, () => {
@@ -23,3 +25,15 @@ test('the same number gives the same puzzle, and others differ', () => {
   const seen = new Set(Array.from({ length: 200 }, (_, i) => text(1000 + i)));
   assert.ok(seen.size > 190, `only ${seen.size} different puzzles in 200`);
 });
+
+for (const [columns, rows] of [[4, 3], [6, 4], [8, 5]]) {
+  test(`every ${columns} by ${rows} route puzzle starts unsolved and can be solved`, () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const puzzle = createRoutePuzzle(columns, rows, createRandom(seed));
+      assert.strictEqual(puzzle.tiles.length, columns * rows);
+      assert.ok(!traceRoute(puzzle).complete, `seed ${seed} starts solved`);
+      const tiles = puzzle.tiles.map(({ kind }, i) => ({ kind, turns: puzzle.solution[i] }));
+      assert.ok(traceRoute({ ...puzzle, tiles }).complete, `seed ${seed} cannot be solved`);
+    }
+  });
+}
