@@ -340,6 +340,7 @@ function updateShadows() {
 const rig = new THREE.Group();
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 100);
 rig.add(camera);
+rig.position.z = -0.35; // within arm's reach of the table
 scene.add(rig);
 let pitch = -0.2;
 
