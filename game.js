@@ -416,6 +416,11 @@ function drawHelpSign(lines) {
       'A: put everything back',
       'Hold B or Y: new puzzle',
     ].forEach((line, i) => ctx.fillText(line, 36, 118 + i * 46));
+    // Pushing a stick in pauses the game.
+    ctx.fillStyle = '#4d6078';
+    ctx.fillRect(532, 8, 156, 80);
+    drawControllerIcon(ctx, 'stick', 1, 540, 12, 72);
+    drawSymbol(ctx, PAUSE_SYMBOL, 620, 20, 56, COLORS.text);
   });
 }
 
@@ -974,7 +979,7 @@ function createNotepad(group) {
 const cargoPuzzle = {
   title: 'Load the rack to open the door',
   solvedTitle: 'Cargo secured',
-  hint: 'Click to pick up, or to place on a pad · Hold Space to read the notepad · R puts crates back · N for a new puzzle · Esc for menu',
+  hint: 'Click to pick up, or to place on a pad · Hold Space to read the notepad · R puts crates back · N for a new puzzle · P to pause · Esc for menu',
   headsetHelp: ['Grip or trigger: grab a crate or the notepad', 'Let go over a pad: place the crate', 'Hold X: read the notepad'],
   highlight: 0x555555,               // glow of the thing you point at
   start: { x: 0, z: -0.7 },
@@ -1412,7 +1417,7 @@ const powerPuzzle = {
   title: 'Get power to the door',
   solvedTitle: 'Power restored',
   headsetHelp: ['Point and pull the trigger: turn a tile', 'Walk up to a tile to reach it'],
-  hint: 'Walk up to a tile and click to turn it · Q and E to look around · R puts the tiles back · N for a new puzzle · Esc for menu',
+  hint: 'Walk up to a tile and click to turn it · Q and E to look around · R puts the tiles back · N for a new puzzle · P to pause · Esc for menu',
   start: { x: 0.3, z: -0.5 },
   cutsDoorPower: true,
   group: new THREE.Group(),
@@ -1821,7 +1826,7 @@ function createHologram() {
 const scannerPuzzle = {
   title: 'Find the crystal',
   solvedTitle: 'Crystal loaded',
-  hint: 'Click to scan · Q and E to walk around a box · F to pick up or put down a box · N for a new puzzle · Esc for menu',
+  hint: 'Click to scan · Q and E to walk around a box · F to pick up or put down a box · N for a new puzzle · P to pause · Esc for menu',
   headsetHelp: ['Right trigger: scan a box', 'Hold grip: pick up a box', 'Let go over the pad: load it'],
   highlight: 0x0c1622,               // faint, so the outlines stay clear
   start: { x: 0, z: 2.8 },
@@ -2105,6 +2110,7 @@ function enterRoom(room) {
 }
 
 function newGame(number = 1000 + Math.floor(Math.random() * 9000), typeName = '') {
+  endPause();
   const random = createRandom(number);
   const names = Object.keys(puzzleTypes);
   const picked = names[Math.floor(random() * names.length)];
@@ -2557,6 +2563,97 @@ function updateHighlights(holders) {
   }
 }
 
+// ---------------------------------------------------------------- pausing
+
+// During a pause nothing moves and no button works but the one that ends it. In a headset you can
+// still look around, because a view that stops following your head makes you sick.
+const PAUSE_SYMBOL = 'M18 8H42V92H18ZM58 8H82V92H58Z';
+const PAUSE_SIGN = { size: 0.5, distance: 1.1, below: 0.12 }; // metres; below eye level, in a headset
+let pausedAt = null;                 // when the pause began, in seconds, or null
+let pauseSign = null;
+
+// Shows that the game is paused, and what to press to go on: a stick, or a key on a laptop.
+function createPauseSign() {
+  const paint = (inVr) => createTexture(512, 512, (ctx) => {
+    ctx.fillStyle = '#4d6078';       // light enough for the dark controllers to stand out
+    ctx.beginPath();
+    ctx.arc(60, 60, 60, Math.PI, Math.PI * 1.5);
+    ctx.arc(452, 60, 60, Math.PI * 1.5, 0);
+    ctx.arc(452, 452, 60, 0, Math.PI / 2);
+    ctx.arc(60, 452, 60, Math.PI / 2, Math.PI);
+    ctx.fill();
+    drawSymbol(ctx, PAUSE_SYMBOL, 156, 50, 200, COLORS.amber);
+    if (inVr) {
+      drawControllerIcon(ctx, 'stick', 0, 22, 286, 176);
+      drawControllerIcon(ctx, 'stick', 1, 200, 286, 176);
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(138, 318, 124, 124);
+      ctx.fillStyle = COLORS.background;
+      ctx.font = font(92, 800);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('P', 200, 385);
+    }
+    drawSymbol(ctx, PLAY_SYMBOL, inVr ? 388 : 296, 330, 100, COLORS.green);
+  });
+  // Drawn over everything, so that no wall or crate can hide it.
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(PAUSE_SIGN.size, PAUSE_SIGN.size),
+    new THREE.MeshBasicMaterial({ transparent: true, depthTest: false }));
+  mesh.renderOrder = 10;
+  mesh.visible = false;
+  scene.add(mesh);
+  return { mesh, pictures: [paint(false), paint(true)], inVr: null };
+}
+
+function placePauseSign(inVr) {
+  const { mesh, pictures } = pauseSign;
+  const head = headPosition(new THREE.Vector3());
+  const ahead = camera.getWorldDirection(new THREE.Vector3());
+  if (inVr) ahead.setY(0).normalize();
+  mesh.position.copy(head).addScaledVector(ahead, PAUSE_SIGN.distance);
+  if (inVr) mesh.position.y -= PAUSE_SIGN.below;
+  mesh.up.copy(UP).applyQuaternion(inVr ? rig.quaternion : camera.getWorldQuaternion(tmpQ));
+  mesh.lookAt(head);
+  mesh.material.map = pictures[inVr ? 1 : 0];
+  mesh.material.needsUpdate = true;
+  mesh.visible = true;
+  pauseSign.inVr = inVr;
+}
+
+// In a headset the sign stays where it is, and comes along only when you turn or walk away from it.
+function updatePauseSign(inVr) {
+  const toSign = headPosition(new THREE.Vector3()).sub(pauseSign.mesh.position).negate().setY(0);
+  const ahead = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+  const lost = inVr && (toSign.length() > PAUSE_SIGN.distance * 2 || toSign.normalize().dot(ahead) < 0.5);
+  if (lost || pauseSign.inVr !== inVr) placePauseSign(inVr);
+}
+
+function startPause() {
+  if (pausedAt !== null) return;
+  pausedAt = performance.now() / 1000;
+  keys.clear();
+  drag = null;
+  for (const hand of hands) hand.newGameHeld = 0;
+  engineRoom.pause();
+  pauseSign = pauseSign || createPauseSign();
+  pauseSign.inVr = null;             // placed in the next frame
+  crosshair.hidden = hint.hidden = true;
+}
+
+function endPause() {
+  if (pausedAt === null) return;
+  engineRoom.resume(performance.now() / 1000, pausedAt);
+  pausedAt = null;
+  pauseSign.mesh.visible = false;
+  crosshair.hidden = hint.hidden = !playing;
+}
+
+function togglePause() {
+  if (pausedAt === null) startPause();
+  else endPause();
+}
+
 // ---------------------------------------------------------------- laptop controls
 
 const laptopHolder = createHolder(camera, new THREE.Vector3(0.45, -0.38, -1), 0);
@@ -2579,6 +2676,7 @@ function startLaptop() {
   playing = true;
   menu.hidden = true;
   crosshair.hidden = hint.hidden = false;
+  endPause();
 }
 
 function toggleGrab(time) {
@@ -2709,7 +2807,7 @@ document.addEventListener('pointerlockerror', () => {
 });
 
 document.addEventListener('mousemove', (event) => {
-  if (!playing) return;
+  if (!playing || pausedAt !== null) return;
   if (!dragToLook) {
     look(event.movementX, event.movementY);
   } else if (drag) {
@@ -2719,7 +2817,7 @@ document.addEventListener('mousemove', (event) => {
 });
 
 canvas.addEventListener('mousedown', (event) => {
-  if (!playing) return;
+  if (!playing || pausedAt !== null) return;
   if (event.button === 2) useSecondButton();
   if (event.button !== 0) return;
   if (dragToLook) drag = { moved: 0 };
@@ -2736,6 +2834,11 @@ canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
 document.addEventListener('keydown', (event) => {
   if (!playing || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.code === 'KeyP' && !event.repeat) togglePause();
+  if (pausedAt !== null) {
+    if (event.code === 'Escape' && dragToLook) showMenu();
+    return;
+  }
   // Keys that a running puzzle uses do nothing else, not even while they repeat.
   if (!event.repeat && engineRoom.pressKey(event.code, event.timeStamp / 1000)) keys.delete(event.code);
   else if (!(event.repeat && engineRoom.takesButtons)) keys.add(event.code);
@@ -2791,12 +2894,13 @@ const hands = [0, 1].map((index) => {
   space.add(body, tip, line);
 
   const hand = createHolder(space, new THREE.Vector3(0, 0, -0.2), 0.1);
-  Object.assign(hand, { body, line, source: null, resetPressed: false, reading: false, newGameHeld: 0, buttons: new Set() });
+  Object.assign(hand, { body, line, source: null, resetPressed: false, reading: false, newGameHeld: 0, stickDown: false, buttons: new Set() });
   // For the two buttons above the stick: whether each is down, and whether a puzzle used that press.
   Object.assign(hand, { wasDown: [false, false], taken: [false, false] });
 
   // The object stays held while either the grip or the trigger is down.
   const press = (button) => {
+    if (pausedAt !== null) return;
     if (hand.source && engineRoom.pressController(hand.source.handedness, button, performance.now() / 1000)) {
       vibrate(hand);
       return;
@@ -2813,7 +2917,7 @@ const hands = [0, 1].map((index) => {
   const letGo = (button) => {
     hand.buttons.delete(button);
     if (hand.source) engineRoom.releaseController(hand.source.handedness, button, performance.now() / 1000);
-    if (hand.buttons.size === 0) release(hand, trailVelocity(hand));
+    if (hand.buttons.size === 0) release(hand, pausedAt === null ? trailVelocity(hand) : new THREE.Vector3());
   };
   space.addEventListener('selectstart', () => press('trigger'));
   space.addEventListener('selectend', () => letGo('trigger'));
@@ -2837,6 +2941,20 @@ function vibrate(hand) {
 
 const DEAD_ZONE = 0.15;
 const deadZone = (value) => (Math.abs(value) < DEAD_ZONE ? 0 : value);
+
+// Pushing either stick in pauses the game, and goes on with it.
+function checkPauseButton() {
+  for (const hand of hands) {
+    const gamepad = hand.source && hand.source.gamepad;
+    // Button 3 of the standard WebXR layout.
+    const down = Boolean(gamepad && gamepad.buttons[3] && gamepad.buttons[3].pressed);
+    if (down && !hand.stickDown) {
+      togglePause();
+      vibrate(hand);
+    }
+    hand.stickDown = down;
+  }
+}
 
 function updateHeadset(dt) {
   for (const hand of hands) {
@@ -2946,6 +3064,13 @@ function frame(milliseconds) {
   const holders = inVr ? hands : [laptopHolder];
   // Use this frame's head position, so that a raised notepad does not lag behind.
   if (inVr) renderer.xr.updateCamera(camera);
+  if (inVr) checkPauseButton();
+  if (pausedAt !== null) {
+    rig.updateMatrixWorld(true);
+    updatePauseSign(inVr);
+    renderer.render(scene, camera);
+    return;
+  }
   if (inVr) updateHeadset(dt);
   else updateLaptop(dt);
   rig.updateMatrixWorld(true);
