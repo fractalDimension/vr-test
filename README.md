@@ -6,8 +6,12 @@ A WebXR escape room built with [three.js](https://threejs.org), for a VR headset
 
 Each playthrough picks one of these at random and makes a new version that can always be solved. Choose easy, medium or hard in the start menu. `LEVELS` at the top of `game.js` says what each one changes.
 
-- **Cargo clues:** the screen lists clues about which crate goes on which pad. There is exactly one answer.
-- **Power routing:** cables and tiles run right around the room. Walk up to the tiles and turn them to join up a line from the generator to the door.
+- **Cargo clues:** symbols show what is in each crate, and picture rules on the screen say which pad each one goes on. There is exactly one answer.
+  - A crate, an arrow and the pads: it goes on a green pad, or not on the crossed out one.
+  - Two crates side by side under a two-way arrow, in green: they are next to each other, either way round.
+  - The same two crates both ways round, each crossed out in red: they are not next to each other.
+  - A long arrow from one crate to another: the first is somewhere to the left of the second.
+- **Power routing:** power channels wind between tiles all around the room. Walk up to the tiles and turn them to join up a line from the generator to the door.
 - **Crystal scanner:** a hologram in the middle of the room shows a crystal, and one of the boxes holds it. The scanner paints the flat outline of what is inside on the side you point at, and it soon fades. One side is never enough to be sure, so walk around the boxes. Then put the right one on the loading pad.
 
 Add `?shipment=1234` to the address to replay the puzzle with that number, shown in the corner of the screen. Add `?puzzle=cargo`, `power` or `scanner` to choose the type, and `?difficulty=easy`, `medium` or `hard`. Join several with `&`.

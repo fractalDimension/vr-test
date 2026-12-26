@@ -32,22 +32,22 @@ function permutations(list) {
 // The matching puzzle: work out which item goes on which pad from a list of clues.
 //
 // An arrangement is a list where arrangement[item] is that item's pad, counted from 0.
-// Each clue has a test, and text made of plain strings and item numbers.
+// Each clue has a test, and the items and pads it is about, so that it can be drawn.
 function possibleClues(count) {
   const clues = [];
-  const add = (kind, text, test) => clues.push({ kind, text, test });
+  const add = (kind, items, pads, test) => clues.push({ kind, items, pads, test });
   for (let a = 0; a < count; a++) {
-    add('end', [a, ' is on an end pad'], (at) => at[a] === 0 || at[a] === count - 1);
+    add('end', [a], [0, count - 1], (at) => at[a] === 0 || at[a] === count - 1);
     for (let pad = 0; pad < count; pad++) {
-      add('exact', [a, ` goes on pad ${pad + 1}`], (at) => at[a] === pad);
-      add('not', [a, ` is not on pad ${pad + 1}`], (at) => at[a] !== pad);
+      add('exact', [a], [pad], (at) => at[a] === pad);
+      add('not', [a], [pad], (at) => at[a] !== pad);
     }
     for (let b = 0; b < count; b++) {
       if (a === b) continue;
-      add('left', [a, ' is somewhere left of ', b], (at) => at[a] < at[b]);
+      add('left', [a, b], [], (at) => at[a] < at[b]);
       if (a > b) continue;
-      add('next', [a, ' is right next to ', b], (at) => Math.abs(at[a] - at[b]) === 1);
-      add('apart', [a, ' is not next to ', b], (at) => Math.abs(at[a] - at[b]) !== 1);
+      add('next', [a, b], [], (at) => Math.abs(at[a] - at[b]) === 1);
+      add('apart', [a, b], [], (at) => Math.abs(at[a] - at[b]) !== 1);
     }
   }
   return clues;
@@ -160,6 +160,76 @@ function createRoutePuzzle(columns, rows, random) {
     const { reached, complete } = traceRoute(puzzle);
     if (!complete && reached.length <= 2) return puzzle;
   }
+}
+
+// The winding channels between the tiles of the routing puzzle, on walls laid out flat.
+//
+// A path runs from (u0, v0) to (u1, v1), always forwards along u apart from short switchbacks, and
+// wanders between low and high in v. canCross says where along u it may change v. Each run keeps
+// at least one pitch away from the last, so a path never touches itself.
+function createWindingPath({ from: [u0, v0], to: [u1, v1], low, high, pitch, canCross }, random) {
+  const stops = [];
+  for (let u = u0 + pitch; u <= u1 - pitch / 2;) {
+    if (canCross(u)) {
+      stops.push(u);
+      u += pitch * (1 + random() * 0.6);
+    } else {
+      u += pitch / 8;
+    }
+  }
+  const pickLevel = (allowed) => {
+    const levels = [low, high, v1].filter(allowed);
+    for (let v = low + pitch / 4; v < high; v += pitch / 4) if (allowed(v)) levels.push(v);
+    return levels.length ? levels[Math.floor(random() * levels.length)] : null;
+  };
+  const points = [[u0, v0]];
+  let v = v0;
+  const crossTo = (u, level) => {
+    points.push([u, v], [u, level]);
+    v = level;
+  };
+  const apart = (a, b) => Math.abs(a - b) >= pitch - 1e-6;
+  // From here it can still get back to v1 without touching itself.
+  const canReturn = (level) => level === v1 || apart(level, v1);
+
+  // The last stop is kept for getting back to v1.
+  let i = 0;
+  while (i < stops.length - 1) {
+    if (i + 3 < stops.length && random() < 0.6) {
+      // A switchback: run on, double back at another level, then run on again beyond that one.
+      const side = random() < 0.5 ? 1 : -1;
+      const beyond = (a, b) => (a - b) * side >= pitch - 1e-6;
+      const back = pickLevel((level) => beyond(level, v) && beyond(side > 0 ? high : low, level));
+      const on = back === null ? null : pickLevel((level) => beyond(level, back) && canReturn(level));
+      if (on !== null) {
+        crossTo(stops[i + 2], back);
+        crossTo(stops[i], on);
+        i += 3;
+        continue;
+      }
+    }
+    const level = pickLevel((other) => apart(other, v) && canReturn(other));
+    if (level !== null) crossTo(stops[i], level);
+    i += 1;
+  }
+  if (Math.abs(v - v1) > 1e-6) crossTo(stops[stops.length - 1], v1);
+  points.push([u1, v1]);
+  return tidyPath(points);
+}
+
+// Drops repeated points and points in the middle of a straight run.
+function tidyPath(points) {
+  const result = [];
+  for (const point of points) {
+    const last = result[result.length - 1];
+    if (last && Math.abs(last[0] - point[0]) < 1e-6 && Math.abs(last[1] - point[1]) < 1e-6) continue;
+    const before = result[result.length - 2];
+    const straight = before && [0, 1].some((axis) => Math.abs(before[axis] - last[axis]) < 1e-6
+      && Math.abs(last[axis] - point[axis]) < 1e-6);
+    if (straight) result.pop();
+    result.push(point);
+  }
+  return result;
 }
 
 // The scanner puzzle: find the box that holds the wanted crystal, seeing only flat outlines of it.
@@ -284,5 +354,6 @@ function createScannerPuzzle({ boxes, chunks, sharedViews }, random) {
 if (typeof module !== 'undefined') {
   module.exports = {
     createRandom, shuffle, permutations, createMatchPuzzle, createRoutePuzzle, traceRoute, createScannerPuzzle, crystalViews,
+    createWindingPath,
   };
 }
