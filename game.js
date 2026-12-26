@@ -23,8 +23,8 @@ const LEVELS = {
       stages: [{ pieces: ['tap', 'rest'], hits: 6, panel: 1 }, { pieces: ['tap', 'rest'], hits: 9, panel: 0 }],
     },
     // Each stage is a pattern that comes round a number of times, its loops. taps are the strokes in
-    // it and count the pistons that take part.
-    pistons: { stages: [{ count: 2, taps: 2, loops: 3 }, { count: 3, taps: 3, rests: 1, loops: 3 }] },
+    // it and count the pistons that take part, 2 or 4, so that the hands mirror each other.
+    pistons: { stages: [{ count: 2, taps: 2, loops: 3 }, { count: 4, taps: 4, rests: 1, loops: 2 }] },
   },
   medium: {
     name: 'Medium',
@@ -42,7 +42,7 @@ const LEVELS = {
     pistons: {
       stages: [
         { count: 2, taps: 4, rests: 1, loops: 2 },
-        { count: 3, taps: 4, rests: 1, loops: 3 },
+        { count: 4, taps: 4, rests: 1, loops: 3 },
         { count: 4, taps: 6, rests: 1, doubles: 1, loops: 2 },
       ],
     },
@@ -63,7 +63,7 @@ const LEVELS = {
     pistons: {
       stages: [
         { count: 2, taps: 4, rests: 1, doubles: 1, loops: 2 },
-        { count: 3, taps: 6, rests: 1, doubles: 1, loops: 2 },
+        { count: 4, taps: 6, rests: 1, doubles: 1, loops: 2 },
         { count: 4, taps: 7, rests: 1, doubles: 2, loops: 2 },
       ],
     },
