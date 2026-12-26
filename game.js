@@ -49,6 +49,7 @@ const WALL = 2;                                         // thick, so nothing get
 const DOOR = { x: 2.4, width: 1.6, height: 2.2 };       // in the wall ahead, at z = -ROOM.z
 const RACK = { x: -1.7, z: -ROOM.z + 0.4, height: 0.85, depth: 0.7, spacing: 0.6 };
 const TABLE = { z: 0, height: 0.7, spacing: 0.5 };
+const SPACE_WINDOW = { y: 1.95, z: -1.15, width: 3, height: 1.5 }; // the window, in the wall on the left
 const START_Z = 1.25;                                   // within arm's reach of the table
 
 const COLORS = {
@@ -67,11 +68,34 @@ const material = (color) => new THREE.MeshLambertMaterial({ color });
 // The room is made of plain boxes, all drawn in one go to stay cheap on the headset.
 // Solid boxes are things you can put objects on and cannot walk through.
 const boxes = [];
+const containers = []; // drawn separately because they have a texture
+const walls = [];      // the two walls with an opening in them
 const solids = [];
+const createBox = (color, x, y, z, width, height, depth) => ({
+  color, position: new THREE.Vector3(x, y, z), half: new THREE.Vector3(width, height, depth).divideScalar(2),
+});
 function addBox(color, x, y, z, width, height, depth, solid = true) {
-  const box = { color, position: new THREE.Vector3(x, y, z), half: new THREE.Vector3(width, height, depth).divideScalar(2) };
+  const box = createBox(color, x, y, z, width, height, depth);
   boxes.push(box);
   if (solid) solids.push(box);
+}
+function addContainer(...values) {
+  const box = createBox(...values);
+  containers.push(box);
+  solids.push(box);
+}
+
+// A wall made in one piece, so there are no joints to see around the opening.
+// It faces +z, with its front at z = 0. The opening is measured from the middle of the floor.
+function addWallWithOpening(color, width, thickness, left, right, bottom, top) {
+  const rectangle = (path, x1, y1, x2, y2) => path.moveTo(x1, y1).lineTo(x2, y1).lineTo(x2, y2).lineTo(x1, y2).closePath();
+  const shape = rectangle(new THREE.Shape(), -width / 2, -0.2, width / 2, ROOM.height);
+  shape.holes.push(rectangle(new THREE.Path(), left, bottom, right, top));
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
+  const mesh = new THREE.Mesh(geometry.translate(0, 0, -thickness), material(color));
+  scene.add(mesh);
+  walls.push(mesh);
+  return mesh;
 }
 
 function buildRoom() {
@@ -87,13 +111,30 @@ function buildRoom() {
 
   addBox(0x5c6878, 0, -0.1, -WALL, x * 2, 0.2, z * 2 + WALL * 2, false);          // floor
   addBox(0x65748a, 0, height + 0.5, -WALL, x * 2, 1, z * 2 + WALL * 2);           // ceiling
-  addBox(wall, -outerX, middle, 0, WALL, height, z * 2);
+  // The wall on the left looks thin, so the window is not a tunnel, but blocks as one thick wall.
+  solids.push(createBox(wall, -outerX, middle, 0, WALL, height, z * 2));
+  {
+    const bottom = SPACE_WINDOW.y - SPACE_WINDOW.height / 2;
+    const top = SPACE_WINDOW.y + SPACE_WINDOW.height / 2;
+    const far = SPACE_WINDOW.z - SPACE_WINDOW.width / 2;
+    const near = SPACE_WINDOW.z + SPACE_WINDOW.width / 2;
+    const mesh = addWallWithOpening(wall, z * 2, 0.25, -near, -far, bottom, top);
+    mesh.position.set(-x, 0, 0);
+    mesh.rotation.y = Math.PI / 2;
+    // Frame, and one bar across the glass.
+    for (const edge of [bottom, top]) addBox(trim, -x, edge, SPACE_WINDOW.z, 0.12, 0.1, SPACE_WINDOW.width + 0.1, false);
+    for (const edge of [far, near]) addBox(trim, -x, SPACE_WINDOW.y, edge, 0.12, SPACE_WINDOW.height, 0.1, false);
+    addBox(trim, -x - 0.15, SPACE_WINDOW.y, SPACE_WINDOW.z + 0.5, 0.06, SPACE_WINDOW.height, 0.06, false);
+  }
   addBox(wall, outerX, middle, 0, WALL, height, z * 2);
   addBox(wall, 0, middle, outerZ, x * 2, height, WALL);
   // The wall ahead, with the doorway and a short passage behind it.
-  addBox(wall, (-x + doorLeft) / 2, middle, -outerZ, x + doorLeft, height, WALL);
-  addBox(wall, (x + doorRight) / 2, middle, -outerZ, x - doorRight, height, WALL);
-  addBox(wall, DOOR.x, (DOOR.height + height) / 2, -outerZ, DOOR.width, height - DOOR.height, WALL);
+  addWallWithOpening(wall, x * 2, WALL, doorLeft, doorRight, -0.1, DOOR.height).position.z = -z;
+  solids.push(
+    createBox(wall, (-x + doorLeft) / 2, middle, -outerZ, x + doorLeft, height, WALL),
+    createBox(wall, (x + doorRight) / 2, middle, -outerZ, x - doorRight, height, WALL),
+    createBox(wall, DOOR.x, (DOOR.height + height) / 2, -outerZ, DOOR.width, height - DOOR.height, WALL),
+  );
   addBox(0x39465a, 0, middle, farZ, x * 2, height, WALL);
 
   // Skirting, a coloured band, ribs and ceiling lights.
@@ -116,19 +157,81 @@ function buildRoom() {
   addBox(0x6d7c90, 0, TABLE.height / 2, TABLE.z, PAD_COUNT * TABLE.spacing + 0.2, TABLE.height, 0.6);
 
   // Big containers in the corners.
-  addBox(0x3f7f86, -3.6, 0.6, 3.1, 1.6, 1.2, 1.4);
-  addBox(0xa65f3d, -3.7, 1.65, 3.2, 1.2, 0.9, 1.1);
-  addBox(0xa65f3d, 3.6, 0.65, 3, 1.5, 1.3, 1.6);
-  addBox(0x5f6fa3, 3.8, 0.45, 1.5, 1, 0.9, 1);
+  addContainer(0x62b4bd, -3.6, 0.6, 3.1, 1.6, 1.2, 1.4);
+  addContainer(0xe08a5c, -3.7, 1.65, 3.2, 1.2, 0.9, 1.1);
+  addContainer(0xe08a5c, 3.6, 0.65, 3, 1.5, 1.3, 1.6);
+  addContainer(0x8c9fe0, 3.8, 0.45, 1.5, 1, 0.9, 1);
 }
 buildRoom();
 
-const boxMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes.length);
-boxes.forEach(({ color, position, half }, i) => {
-  boxMesh.setMatrixAt(i, new THREE.Matrix4().makeScale(half.x * 2, half.y * 2, half.z * 2).setPosition(position));
-  boxMesh.setColorAt(i, new THREE.Color(color));
+function drawBoxes(list, boxMaterial) {
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), boxMaterial, list.length);
+  list.forEach(({ color, position, half }, i) => {
+    mesh.setMatrixAt(i, new THREE.Matrix4().makeScale(half.x * 2, half.y * 2, half.z * 2).setPosition(position));
+    mesh.setColorAt(i, new THREE.Color(color));
+  });
+  scene.add(mesh);
+  return mesh;
+}
+
+function createTexture(width, height, paint) {
+  const picture = document.createElement('canvas');
+  picture.width = width;
+  picture.height = height;
+  paint(picture.getContext('2d'), width, height);
+  const texture = new THREE.CanvasTexture(picture);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+// Ribbed, scuffed metal in greys, which each container tints with its own colour.
+const containerTexture = createTexture(512, 512, (ctx, w, h) => {
+  const random = createRandom(3);
+  ctx.fillStyle = '#d0d0d0';
+  ctx.fillRect(0, 0, w, h);
+  // Upright ribs: a light edge, a flat face, then a dark groove.
+  for (let x = 40; x < w - 40; x += 54) {
+    ctx.fillStyle = '#f4f4f4';
+    ctx.fillRect(x, 40, 6, h - 80);
+    ctx.fillStyle = '#8c8c8c';
+    ctx.fillRect(x + 32, 40, 16, h - 80);
+    ctx.fillStyle = '#6a6a6a';
+    ctx.fillRect(x + 32, 40, 5, h - 80);
+  }
+  // Scratches and grime.
+  for (let i = 0; i < 70; i++) {
+    ctx.fillStyle = random() < 0.5 ? 'rgba(255, 255, 255, 0.35)' : 'rgba(0, 0, 0, 0.22)';
+    ctx.fillRect(random() * w, random() * h, 6 + random() * 46, 2 + random() * 3);
+  }
+  const grime = ctx.createLinearGradient(0, h * 0.55, 0, h);
+  grime.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  grime.addColorStop(1, 'rgba(0, 0, 0, 0.35)');
+  ctx.fillStyle = grime;
+  ctx.fillRect(0, 0, w, h);
+  // Frame, corner plates and bolts.
+  ctx.strokeStyle = '#a4a4a4';
+  ctx.lineWidth = 40;
+  ctx.strokeRect(20, 20, w - 40, h - 40);
+  ctx.strokeStyle = '#5c5c5c';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(40, 40, w - 80, h - 80);
+  ctx.strokeRect(3, 3, w - 6, h - 6);
+  for (const x of [0, w - 76]) {
+    for (const y of [0, h - 76]) {
+      ctx.fillStyle = '#bdbdbd';
+      ctx.fillRect(x, y, 76, 76);
+      ctx.strokeRect(x + 3, y + 3, 70, 70);
+      ctx.fillStyle = '#4a4a4a';
+      ctx.beginPath();
+      ctx.arc(x + 38, y + 38, 11, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
 });
-scene.add(boxMesh);
+
+const boxMesh = drawBoxes(boxes, new THREE.MeshLambertMaterial());
+const containerMesh = drawBoxes(containers, new THREE.MeshLambertMaterial({ map: containerTexture }));
 
 // Floor panel lines.
 {
@@ -139,6 +242,69 @@ scene.add(boxMesh);
   const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x475262 }));
   lines.position.y = 0.004;
   scene.add(lines);
+}
+
+// ---------------------------------------------------------------- outside the window
+
+// Real objects, far enough away that the view through the window shifts correctly as you move.
+// They ignore the lights, and need only one draw call each.
+{
+  const random = createRandom(7);
+  const points = [];
+  const colors = [];
+  for (let i = 0; i < 1200; i++) {
+    // Only on the window's side of the station.
+    const direction = new THREE.Vector3(-random(), random() * 2 - 1, random() * 2 - 1);
+    if (direction.lengthSq() > 1 || direction.lengthSq() < 0.01) continue;
+    direction.setLength(90);
+    points.push(...direction.toArray());
+    const brightness = 0.25 + random() ** 2 * 0.75;
+    colors.push(brightness, brightness, brightness * (0.85 + random() * 0.15));
+  }
+  const geometry = new THREE.BufferGeometry()
+    .setAttribute('position', new THREE.Float32BufferAttribute(points, 3))
+    .setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  scene.add(new THREE.Points(geometry, new THREE.PointsMaterial({ size: 2.5, sizeAttenuation: false, vertexColors: true })));
+
+  // The day and night sides are painted on, so the planet costs nothing to light.
+  const surface = createTexture(1024, 512, (ctx, w, h) => {
+    ctx.fillStyle = '#2f7fb5';
+    ctx.fillRect(0, 0, w, h);
+    const blob = (color, x, y, width, height) => {
+      ctx.fillStyle = color;
+      // Drawn again on either side, so nothing is cut where the picture's ends meet.
+      for (const shift of [-w, 0, w]) {
+        ctx.beginPath();
+        ctx.ellipse(x + shift, y, width, height, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+    for (let i = 0; i < 16; i++) {
+      const x = random() * w;
+      const y = h * (0.2 + random() * 0.6);
+      const color = random() < 0.6 ? '#5f9a5a' : '#b59a62';
+      for (let j = 0; j < 14; j++) blob(color, x + (random() - 0.5) * 130, y + (random() - 0.5) * 80, 8 + random() * 28, 6 + random() * 18);
+    }
+    for (let i = 0; i < 150; i++) {
+      blob('rgba(255, 255, 255, 0.28)', random() * w, h * (0.08 + random() * 0.84), 20 + random() * 60, 2 + random() * 6);
+    }
+    ctx.fillStyle = '#eef6fa';
+    ctx.fillRect(0, 0, w, h * 0.07);
+    ctx.fillRect(0, h * 0.93, w, h * 0.07);
+    const night = ctx.createLinearGradient(0, 0, w, 0);
+    night.addColorStop(0, 'rgba(2, 5, 14, 0.96)');
+    night.addColorStop(0.18, 'rgba(2, 5, 14, 0.85)');
+    night.addColorStop(0.4, 'rgba(2, 5, 14, 0)');
+    night.addColorStop(0.7, 'rgba(2, 5, 14, 0)');
+    night.addColorStop(0.9, 'rgba(2, 5, 14, 0.85)');
+    night.addColorStop(1, 'rgba(2, 5, 14, 0.96)');
+    ctx.fillStyle = night;
+    ctx.fillRect(0, 0, w, h);
+  });
+  const planet = new THREE.Mesh(new THREE.SphereGeometry(12, 48, 32), new THREE.MeshBasicMaterial({ map: surface }));
+  planet.position.set(-54, -1, -25);
+  planet.rotation.set(0.25, -1.75, 0.3);
+  scene.add(planet);
 }
 
 // ---------------------------------------------------------------- signs and screens
@@ -202,33 +368,6 @@ screen.mesh.position.set(RACK.x, 2.4, -ROOM.z + 0.05);
       'A or X: put the crates back',
       'Hold B or Y: new puzzle',
     ].forEach((line, i) => ctx.fillText(line, 36, 132 + i * 54));
-  });
-}
-
-// A window onto space.
-{
-  const view = addPanel(2.4, 1.3, 256);
-  view.mesh.position.set(-ROOM.x + 0.05, 1.95, -1.15);
-  view.mesh.rotation.y = Math.PI / 2;
-  view.draw((ctx, w, h) => {
-    const random = createRandom(7);
-    ctx.fillStyle = '#04070f';
-    ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 160; i++) {
-      ctx.fillStyle = `rgba(255, 255, 255, ${0.3 + random() * 0.7})`;
-      ctx.fillRect(random() * w, random() * h, 2, 2);
-    }
-    const planet = ctx.createRadialGradient(w * 0.6, h * 0.75, 20, w * 0.7, h * 1.15, h * 0.85);
-    planet.addColorStop(0, '#8fd0e8');
-    planet.addColorStop(0.6, '#2f6f9f');
-    planet.addColorStop(1, '#0b1e38');
-    ctx.fillStyle = planet;
-    ctx.beginPath();
-    ctx.arc(w * 0.7, h * 1.15, h * 0.85, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#4c5b70';
-    ctx.lineWidth = 24;
-    ctx.strokeRect(0, 0, w, h);
   });
 }
 
@@ -777,7 +916,7 @@ function createHolder(space, restPosition, nearReach) {
 
 const raycaster = new THREE.Raycaster();
 raycaster.far = REACH;
-const rayTargets = [boxMesh, door.mesh, ...objects.map((object) => object.mesh)];
+const rayTargets = [boxMesh, containerMesh, ...walls, door.mesh, ...objects.map((object) => object.mesh)];
 
 function findTarget(holder) {
   if (game.solved) return null; // the cargo is locked in
