@@ -1,0 +1,85 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  height: 100vh;
+  overflow: hidden;
+  background: #1d2b45;
+  color: #f4f1ea;
+  font: 16px/1.5 system-ui, "Segoe UI", sans-serif;
+}
+
+canvas { position: fixed; top: 0; left: 0; display: block; }
+
+#menu {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 28px 32px;
+  transform: translate(-50%, -50%);
+  background: rgba(20, 30, 50, 0.92);
+  border-radius: 12px;
+}
+
+h1 { margin: 0; font-size: 28px; line-height: 1.2; }
+h2 { margin: 0 0 8px; font-size: 16px; }
+p { margin: 8px 0; }
+
+.buttons { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0 8px; }
+
+button {
+  padding: 12px 20px;
+  border: 0;
+  border-radius: 8px;
+  background: #ffb454;
+  color: #1d2b45;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: #ffc67d; }
+button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+button:disabled { background: #46536b; color: #c3cad6; cursor: default; }
+
+#status { min-height: 24px; color: #c9d3e3; }
+
+.controls { display: flex; flex-wrap: wrap; gap: 24px 32px; margin-top: 20px; }
+.controls section { flex: 1 1 260px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; font-size: 14px; }
+dt { font-weight: 600; }
+dd { margin: 0; color: #c9d3e3; }
+
+#crosshair {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  width: 8px;
+  height: 8px;
+  margin: -4px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+#hint {
+  width: max-content;
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  z-index: 1;
+  max-width: calc(100vw - 32px);
+  padding: 6px 14px;
+  transform: translateX(-50%);
+  background: rgba(20, 30, 50, 0.75);
+  border-radius: 8px;
+  font-size: 14px;
+  text-align: center;
+  pointer-events: none;
+}

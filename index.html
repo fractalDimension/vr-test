@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VR Test</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="crosshair" hidden></div>
+<div id="hint" hidden>Click to pick up or put down · Right-click or F to throw · R to reset · Esc for menu</div>
+
+<main id="menu">
+  <h1>VR Test</h1>
+  <p>Walk around, pick things up, stack them and throw them.</p>
+  <div class="buttons">
+    <button id="play">Play with mouse and keyboard</button>
+    <button id="enter-vr" disabled>Enter VR</button>
+  </div>
+  <p id="status" role="status">Checking for a headset…</p>
+  <div class="controls">
+    <section>
+      <h2>Laptop</h2>
+      <dl>
+        <dt>Mouse</dt><dd>Look around</dd>
+        <dt>W A S D</dt><dd>Move (hold Shift to run)</dd>
+        <dt>Click</dt><dd>Pick up or put down</dd>
+        <dt>Right-click or F</dt><dd>Throw</dd>
+        <dt>R</dt><dd>Reset the objects</dd>
+      </dl>
+    </section>
+    <section>
+      <h2>Quest</h2>
+      <dl>
+        <dt>Left stick</dt><dd>Move</dd>
+        <dt>Right stick</dt><dd>Turn in steps</dd>
+        <dt>Grip or trigger</dt><dd>Hold to grab, let go to throw</dd>
+        <dt>A or X</dt><dd>Reset the objects</dd>
+      </dl>
+    </section>
+  </div>
+</main>
+
+<script src="vendor/three.min.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
