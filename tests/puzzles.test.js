@@ -21,7 +21,7 @@ for (const count of [3, 4, 5, 6]) {
 }
 
 test('the same number gives the same puzzle, and others differ', () => {
-  const text = (seed) => JSON.stringify(createMatchPuzzle(4, createRandom(seed)).clues.map((clue) => clue.text));
+  const text = (seed) => JSON.stringify(createMatchPuzzle(4, createRandom(seed)).clues);
   assert.strictEqual(text(1234), text(1234));
   const seen = new Set(Array.from({ length: 200 }, (_, i) => text(1000 + i)));
   assert.ok(seen.size > 190, `only ${seen.size} different puzzles in 200`);

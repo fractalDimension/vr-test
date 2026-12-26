@@ -609,16 +609,158 @@ function emptyGroup(group) {
 
 // ---------------------------------------------------------------- cargo clue puzzle
 
+// What can be in a crate. Symbols are drawn on a 100 by 100 square, as filled shapes or as lines.
 const CARGO = [
-  { name: 'Oxygen', color: '#7fc4ff' },
-  { name: 'Food', color: '#ffc24d' },
-  { name: 'Tools', color: '#ff8a70' },
-  { name: 'Seeds', color: '#8fdc7a' },
-  { name: 'Medicine', color: '#f2f2f2' },
-  { name: 'Fabric', color: '#d6a3ff' },
-  { name: 'Coolant', color: '#5fe0d0' },
-  { name: 'Mail', color: '#ffa3cf' },
+  { // oxygen: a gas cylinder
+    color: '#7fc4ff',
+    shape: 'M28 44Q28 25 50 25Q72 25 72 44V88Q72 96 64 96H36Q28 96 28 88Z M28 52V62H72V52Z M45 14H55V22H45Z M34 5H66V14H34Z',
+  },
+  { // food: an apple
+    color: '#ffc24d',
+    shape: 'M50 34C40 24 14 26 14 54C14 78 34 96 44 93Q50 90 56 93C66 96 86 78 86 54C86 26 60 24 50 34Z M51 27C51 13 61 5 74 6C74 19 66 27 51 27Z',
+  },
+  { // tools: a spanner
+    color: '#ff8a70',
+    shape: 'M38 4V28L50 36L62 28V4C76 10 81 28 74 41C71 47 64 52 61 54V88A11 11 0 0 1 39 88V54C36 52 29 47 26 41C19 28 24 10 38 4Z',
+    tilt: Math.PI / 4,
+  },
+  { // seeds: a sprout
+    color: '#8fdc7a',
+    shape: 'M46 84V62C22 62 8 48 8 26C32 26 46 38 50 52C54 30 68 14 92 12C92 36 78 52 54 54V84Z M22 95Q50 76 78 95Z',
+  },
+  { // medicine: a cross
+    color: '#f2f2f2',
+    shape: 'M37 12H63V37H88V63H63V88H37V63H12V37H37Z',
+  },
+  { // fabric: a shirt
+    color: '#d6a3ff',
+    shape: 'M34 12Q50 30 66 12L94 30L83 53L71 47V90H29V47L17 53L6 30Z',
+  },
+  { // coolant: a snowflake
+    color: '#5fe0d0',
+    lines: [0, 60, 120, 180, 240, 300].map((degrees) => {
+      const point = (distance, turn) => {
+        const angle = (degrees + turn) * Math.PI / 180;
+        return `${50 + distance * Math.sin(angle)} ${50 - distance * Math.cos(angle)}`;
+      };
+      return `M50 50L${point(44, 0)} M${point(38, 25)}L${point(24, 0)}L${point(38, -25)}`;
+    }).join(''),
+  },
+  { // mail: an envelope
+    color: '#ffa3cf',
+    lines: 'M10 22H90V80H10Z M10 24L50 56L90 24',
+  },
 ];
+
+// Draws a crate with the symbol of what is in it.
+function drawCrate(ctx, { color, shape, lines, tilt = 0 }, x, y, size) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(size / 100, size / 100);
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 100, 100);
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, 94, 94);
+  ctx.translate(50, 50);
+  ctx.rotate(tilt);
+  ctx.scale(0.76, 0.76);
+  ctx.translate(-50, -50);
+  ctx.fillStyle = '#16202e';
+  ctx.strokeStyle = '#16202e';
+  ctx.lineWidth = 9;
+  if (shape) ctx.fill(new Path2D(shape), 'evenodd');
+  if (lines) ctx.stroke(new Path2D(lines));
+  ctx.restore();
+}
+
+// ---- picture rules: green marks what is allowed, and a red cross what is not
+
+const RULE = { width: 452, height: 116, crate: 66, slot: 44 };
+
+function drawCross(ctx, x, y, size) {
+  ctx.lineCap = 'round';
+  for (const [color, width] of [['#0d1826', 15], [COLORS.red, 8]]) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(x - size, y - size);
+    ctx.lineTo(x + size, y + size);
+    ctx.moveTo(x + size, y - size);
+    ctx.lineTo(x - size, y + size);
+    ctx.stroke();
+  }
+  ctx.lineCap = 'butt';
+}
+
+// Crates standing in a row. A gap in the list is a stretch of any length.
+// Returns where the row ends.
+function drawRow(ctx, row, x, middle, color) {
+  const { crate } = RULE;
+  let end = x;
+  for (const cargo of row) {
+    if (cargo) {
+      drawCrate(ctx, cargo, end, middle - crate / 2, crate);
+      end += crate;
+    } else {
+      ctx.fillStyle = COLORS.text;
+      for (let i = 0; i < 3; i++) ctx.fillRect(end + 10 + i * 14, middle - 3, 7, 7);
+      end += 55;
+    }
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 5;
+  ctx.strokeRect(x - 5, middle - crate / 2 - 5, end - x + 10, crate + 10);
+  return end;
+}
+
+function drawRule(ctx, { kind, items, pads }, cargo, count, x, y) {
+  const middle = y + RULE.height / 2;
+  const [a, b] = items.map((item) => cargo[item]);
+  const left = x + 20;
+  if (!b) {
+    // One crate, and the rack with the pads it is about.
+    const { crate, slot } = RULE;
+    const allowed = kind !== 'not';
+    drawCrate(ctx, a, left, middle - crate / 2, crate);
+    ctx.strokeStyle = COLORS.text;
+    ctx.lineWidth = 5;
+    ctx.stroke(new Path2D(`M${left + crate + 12} ${middle}h26m-11 -11l11 11l-11 11`));
+    ctx.font = font(28, 700);
+    ctx.textAlign = 'center';
+    for (let pad = 0; pad < count; pad++) {
+      const slotX = left + crate + 52 + pad * (slot + 6);
+      const named = pads.includes(pad);
+      ctx.fillStyle = named && allowed ? COLORS.green : '#2a3a50';
+      ctx.fillRect(slotX, middle - slot / 2, slot, slot);
+      ctx.fillStyle = named && allowed ? COLORS.background : COLORS.text;
+      ctx.fillText(pad + 1, slotX + slot / 2, middle + 2);
+      if (named && !allowed) drawCross(ctx, slotX + slot / 2, middle, slot / 2 - 2);
+    }
+    ctx.textAlign = 'left';
+    return;
+  }
+
+  // Two crates, and the two ways that they may or may not stand.
+  const examples = {
+    next: [[a, b], [b, a]],
+    apart: [[a, b], [b, a]],
+    left: [[a, b], [a, null, b]],
+  }[kind];
+  const allowed = kind !== 'apart';
+  let from = left;
+  examples.forEach((row, i) => {
+    if (i) {
+      ctx.strokeStyle = COLORS.quiet;
+      ctx.lineWidth = 5;
+      ctx.stroke(new Path2D(`M${from + 20} ${middle + 26}l16 -52`));
+      from += 56;
+    }
+    const end = drawRow(ctx, row, from, middle, allowed ? COLORS.green : COLORS.red);
+    if (!allowed) drawCross(ctx, (from + end) / 2, middle, 13);
+    from = end;
+  });
+}
 
 const cargoPuzzle = {
   title: 'Load the rack to open the door',
@@ -709,41 +851,22 @@ const cargoPuzzle = {
   drawBody(ctx) {
     const at = this.objects.map((crate) => (crate.pad ? crate.pad.index : -1));
     this.puzzle.clues.forEach((clue, i) => {
-      const y = 146 + i * 58;
+      const x = 48 + (i % 2) * (RULE.width + 24);
+      const y = 106 + Math.floor(i / 2) * (RULE.height + 12);
       const broken = this.full && !clue.test(at);
-      ctx.font = font(40, 600);
-      ctx.fillStyle = broken ? COLORS.red : COLORS.quiet;
-      ctx.fillText(broken ? '✗' : '•', 50, y);
-      let x = 96;
-      for (const part of clue.text) {
-        const cargo = typeof part === 'number' ? this.cargo[part] : null;
-        ctx.font = font(40, cargo ? 700 : 400);
-        ctx.fillStyle = cargo ? cargo.color : COLORS.text;
-        const text = cargo ? cargo.name : part;
-        ctx.fillText(text, x, y);
-        x += ctx.measureText(text).width;
-      }
+      ctx.fillStyle = broken ? '#5a1f24' : '#16253a';
+      ctx.fillRect(x, y, RULE.width, RULE.height);
+      drawRule(ctx, clue, this.cargo, this.puzzle.count, x, y);
     });
   },
 
   getStatus() {
-    if (this.full) return { text: 'Check the clues marked ✗.', color: COLORS.red };
-    return { text: 'Pad 1 is on the left.', color: COLORS.quiet };
+    return { text: this.full ? 'Check the rules marked in red.' : '', color: COLORS.red };
   },
 };
 
-function paintCrate(texture, { name, color }) {
-  const ctx = texture.image.getContext('2d');
-  ctx.fillStyle = color;
-  ctx.fillRect(0, 0, 256, 256);
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
-  ctx.lineWidth = 16;
-  ctx.strokeRect(8, 8, 240, 240);
-  ctx.fillStyle = '#16202e';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = font(48, 700);
-  ctx.fillText(name, 128, 130);
+function paintCrate(texture, cargo) {
+  drawCrate(texture.image.getContext('2d'), cargo, 0, 0, 256);
   texture.needsUpdate = true;
 }
 

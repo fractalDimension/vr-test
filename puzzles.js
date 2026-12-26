@@ -32,22 +32,22 @@ function permutations(list) {
 // The matching puzzle: work out which item goes on which pad from a list of clues.
 //
 // An arrangement is a list where arrangement[item] is that item's pad, counted from 0.
-// Each clue has a test, and text made of plain strings and item numbers.
+// Each clue has a test, and the items and pads it is about, so that it can be drawn.
 function possibleClues(count) {
   const clues = [];
-  const add = (kind, text, test) => clues.push({ kind, text, test });
+  const add = (kind, items, pads, test) => clues.push({ kind, items, pads, test });
   for (let a = 0; a < count; a++) {
-    add('end', [a, ' is on an end pad'], (at) => at[a] === 0 || at[a] === count - 1);
+    add('end', [a], [0, count - 1], (at) => at[a] === 0 || at[a] === count - 1);
     for (let pad = 0; pad < count; pad++) {
-      add('exact', [a, ` goes on pad ${pad + 1}`], (at) => at[a] === pad);
-      add('not', [a, ` is not on pad ${pad + 1}`], (at) => at[a] !== pad);
+      add('exact', [a], [pad], (at) => at[a] === pad);
+      add('not', [a], [pad], (at) => at[a] !== pad);
     }
     for (let b = 0; b < count; b++) {
       if (a === b) continue;
-      add('left', [a, ' is somewhere left of ', b], (at) => at[a] < at[b]);
+      add('left', [a, b], [], (at) => at[a] < at[b]);
       if (a > b) continue;
-      add('next', [a, ' is right next to ', b], (at) => Math.abs(at[a] - at[b]) === 1);
-      add('apart', [a, ' is not next to ', b], (at) => Math.abs(at[a] - at[b]) !== 1);
+      add('next', [a, b], [], (at) => Math.abs(at[a] - at[b]) === 1);
+      add('apart', [a, b], [], (at) => Math.abs(at[a] - at[b]) !== 1);
     }
   }
   return clues;
