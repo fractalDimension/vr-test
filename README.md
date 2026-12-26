@@ -59,6 +59,10 @@ VR itself needs an `https://` address, such as the GitHub Pages site.
 | Put everything back | R | A |
 | New puzzle | N | Hold B or Y for a second |
 
+## Version number
+
+The start menu shows the version, set in one place: `#version` in `index.html`. Raise it in every pull request that changes the game, as major.minor.patch: minor for a new feature (0.8.1 to 0.9.0), patch for a fix (0.8.1 to 0.8.2). 1.0.0 is for the finished game.
+
 ## Files
 
 - `index.html` and `style.css`: the start menu
