@@ -1,7 +1,7 @@
 'use strict';
 /* global THREE, game, WALL, DOOR, BUTTON_REACH, COLORS, scene, raycaster, renderer, keys, audio, createDoor, setDoor,
-   updateDoor, findDoorButton, headPosition, drawBoxes, addPanel, createTexture, createRandom, font, playTones,
-   createShutdownPuzzle, createJudge */
+   updateDoor, findDoorButton, headPosition, drawBoxes, addPanel, camera, createTexture, createRandom, font, playTones,
+   createShutdownPuzzle, createPistonsPuzzle, pistonAt, PISTON_RISE, createJudge, hint */
 
 // The engine room: a circular walkway, called the Ring, around a floating crystal that powers the
 // station. The consoles stand around the crystal. Its puzzles all follow one beat. Loaded before game.js, which calls
@@ -30,8 +30,15 @@ const CONSOLE = {
 };
 const SHUTDOWN_ANGLES = [Math.PI + 0.272, Math.PI - 0.272]; // the left console, then the right one
 
-// Where the next puzzles will rise out of the floor, each once the one before it is finished.
-const HATCH_SIDES = [3, 13];
+// Where the next puzzles rise out of the floor, each once the one before it is finished. Both spots
+// are in view from the shutdown consoles. Pistons is at the first; the second is for the puzzle after it.
+const HATCH_SIDES = [5, 11];
+const HATCH = { width: 1.5, depth: 0.66, out: 2.23 }; // out is from the middle of the room to the middle of the hatch
+const RISE = {
+  seconds: 3, depth: 1.75,
+  open: 0.25,                        // the part of that time in which the hatch slides open
+  within: 0.85,                      // it then waits until you are this close, in radians around the crystal, and look at it
+};
 const EXIT_BUTTON_OUT = 0.4;         // how far its button stands out from the wall
 const PUZZLE_REACH = 3;              // walk further away than this and the puzzle waits for you
 
@@ -39,7 +46,7 @@ const PUZZLE_REACH = 3;              // walk further away than this and the puzz
 const CRYSTAL = {
   y: 1.95,                           // the middle of the crystal and of its force field
   field: { radius: 1.3, height: 1.48, detail: 4, line: 0.013 },
-  tendrils: 3,                       // for each stage; they are cut off as stages are finished
+  tendrils: 3,                       // for each stage of every puzzle, up to MOST_TENDRILS in all; finishing a stage cuts them off
 };
 const LANE = 0.21;                   // between the middles of two buttons, and of the symbols that fall towards them
 const FALL = {
@@ -60,6 +67,7 @@ const PLAY_SYMBOL = 'M26 10L88 50L26 90Z';                                      
 // The pictures of the lanes share one image of 8 by 2 cells: the lanes, then a plain square and the start symbol.
 const PLAIN_CELL = LANES * 2;
 const START_CELL = PLAIN_CELL + 1;
+const ARROW = 'M8 38H52V14L94 50L52 86V62H8Z';
 const LANE_TONES = [262, 330, 392, 523];
 
 const sideAngle = (side) => side * RING_STEP;
@@ -292,12 +300,8 @@ function buildRing(group) {
     add(side, 0x8d7f7c, -railHalf, 0.5, z, 0.05, 1, 0.05);
     if (open.includes((side + 1) % RING.sides)) add(side, 0x8d7f7c, railHalf, 0.5, z, 0.05, 1, 0.05);
   }
-  // Shut hatches in the floor, in two halves.
-  for (const side of HATCH_SIDES) {
-    const z = RING.radius - CONSOLE.distance + 0.27;
-    add(side, 0x2c2a33, 0, 0.004, z, 2.3, 0.008, 0.76);
-    for (const at of [-0.555, 0.555]) add(side, 0x7a6f80, at, 0.01, z, 1.08, 0.02, 0.66);
-  }
+  // Frames of the hatches in the floor. createHatches makes the halves that shut them.
+  for (const side of HATCH_SIDES) add(side, 0x16151b, 0, 0.004, RING.radius - HATCH.out, HATCH.width + 0.1, 0.008, HATCH.depth + 0.1);
   // The exit's button stands on a post, clear of the corner.
   add(EXIT_SIDE, 0x4a4247, -DOOR.width / 2 - 0.4, 0.77, EXIT_BUTTON_OUT - 0.1, 0.3, 1.54, 0.2);
   drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
@@ -324,6 +328,28 @@ function buildRing(group) {
   }
   const glow = drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), strips);
   return { shell, glow };
+}
+
+// The halves that shut the hatches, drawn in one go. They slide apart over the floor.
+function createHatches(group) {
+  const place = (side, half, open) => (
+    sideMatrix(side).multiply(placed(half * HATCH.width * (0.25 + open * 0.5), 0.018, RING.radius - HATCH.out, HATCH.width / 2 - 0.02, 0.02, HATCH.depth))
+  );
+  const mesh = drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(),
+    HATCH_SIDES.flatMap((side) => [-1, 1].map((half) => ({ color: 0x7a6f80, matrix: place(side, half, 0) }))));
+  return {
+    setOpen(index, open) {
+      [-1, 1].forEach((half, i) => mesh.setMatrixAt(index * 2 + i, place(HATCH_SIDES[index], half, open)));
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    },
+    // Lights up a hatch, to show that something is coming.
+    setGlow(index, glow) {
+      const color = new THREE.Color(0x7a6f80).lerp(new THREE.Color(0.3, 2.2, 3), glow);
+      for (const i of [0, 1]) mesh.setColorAt(index * 2 + i, color);
+      mesh.instanceColor.needsUpdate = true;
+    },
+  };
 }
 
 // ---------------------------------------------------------------- the crystal
@@ -616,79 +642,42 @@ const pulse = {
   },
 };
 
-// ---------------------------------------------------------------- the shutdown puzzle
+// The pictures of the buttons to press: keys first, then controller buttons. Made once, for all puzzles.
+let madePictures = null;
+function lanePictures() {
+  madePictures = madePictures || [KEY_LANES, HAND_LANES].map((lanes) => ({
+    tiles: createLaneTexture(lanes, true), falling: createLaneTexture(lanes, false),
+  }));
+  return madePictures;
+}
 
-// Two panels side by side, one for each hand. The buttons to press on the controller, or the keys,
-// fall down the screens. Each has to be pressed as it reaches the line at the bottom.
-// Stages use one hand or both, and a panel that is not in use stays dark.
-const shutdown = {
+// ---------------------------------------------------------------- what the puzzles share
+
+// How a puzzle is started, played, failed and cleared. Each puzzle adds its own looks to this.
+const rhythmPuzzle = {
   state: 'idle',                     // then 'count', 'play', and 'missed' or 'cleared'; 'done' at the end
   stage: 0,
   stages: [],
   rhythm: null,
+  game: 0,                           // counts new games
   inVr: false,                       // whether to show controller buttons or keys
-  buttons: [],                       // of both panels
-  panels: [],
   startButton: null,
-  lamps: null,
   countFrom: 0,                      // beats on which the parts of this attempt start
   playFrom: 0,
   resumeAt: 0,                       // the beat on which the next attempt starts by itself
   plan: [],                          // sounds still to come
   judge: null,
-  stoppedAt: 0,                      // the beat of the last mistake, where the symbols stop falling
+  stoppedAt: 0,                      // the beat of the last mistake, where everything stops moving
   held: null,                        // what keeps a button down: a hand, or the name of a key
-  lag: { key: 0, hand: 0 }, // how late presses usually arrive, learned as you play
-  drawn: '',
+  lag: { key: 0, hand: 0 },          // how late presses usually arrive, learned as you play, in all puzzles together
 
   // ---- building
 
-  build(group) {
-    this.pictures = [KEY_LANES, HAND_LANES].map((lanes) => ({
-      tiles: createLaneTexture(lanes, true), falling: createLaneTexture(lanes, false),
-    }));
-    const boxes = [];
-    const lamps = [];
-    this.panels = SHUTDOWN_ANGLES.map((angle) => {
-      const { width, depth, boardHeight, screenWidth, screenHeight, screenY, screenZ } = CONSOLE;
-      const place = new THREE.Group();
-      const middle = consoleMatrix(angle);
-      place.applyMatrix4(middle);
-      group.add(place);
-      const add = (color, ...at) => boxes.push({ color, matrix: middle.clone().multiply(placed(...at)) });
-      const top = boardHeight - 0.26;
-      add(0x4a4247, 0, top / 2, -depth / 2 - 0.02, width - 0.1, top, depth - 0.06);
-      add(0x2c2a33, 0, screenY, screenZ - 0.05, screenWidth + 0.08, screenHeight + 0.08, 0.08);
-      add(0x4a4247, 0, screenY - 0.3, screenZ - 0.12, 0.3, 0.7, 0.08);
-
-      // The board leans back a little, to face someone standing in front of it.
-      const board = new THREE.Group();
-      board.position.set(0, boardHeight, -0.2);
-      board.rotation.x = -0.42;
-      place.add(board);
-      board.updateMatrix();
-      boxes.push({ color: 0x35323c, matrix: middle.clone().multiply(board.matrix).multiply(placed(0, 0, -0.05, width - 0.1, 0.56, 0.1)) });
-      lamps.push({ color: 0xffffff, matrix: middle.clone().multiply(board.matrix).multiply(placed(0.44, -0.15, 0.01, 0.12, 0.12, 0.03)) });
-
-      const screen = addPanel(screenWidth, screenHeight, 700, place);
-      screen.mesh.position.set(0, screenY, screenZ - 0.005);
-      return { place, board, screen, falling: this.addFalling(place) };
-    });
-    drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
-    const lampShape = new THREE.CylinderGeometry(0.5, 0.5, 1, 20).rotateX(Math.PI / 2);
-    this.lamps = drawCopies(group, lampShape, new THREE.MeshBasicMaterial(), lamps);
-    this.startButton = this.addButton(this.panels[1], START_CELL, 0, -0.15, 0.17);
-    this.buttons = this.panels.flatMap((panel, panelIndex) => Array.from({ length: LANES }, (_, index) => (
-      Object.assign(this.addButton(panel, panelIndex * LANES + index, this.laneX(index), 0.1, 0.19), { panelIndex, index })
-    )));
-  },
-
-  // The falling symbols of one screen, drawn in one go. Only their places and colours change, so
-  // the screen itself does not have to be painted again for every frame.
-  addFalling(place) {
-    const { screenY, screenHeight, screenZ } = CONSOLE;
+  // Pictures of buttons that move, drawn in one go. Only their places and colours change. They
+  // fade in below the height called top.
+  addSymbols(place, top, most) {
     const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
-      uniforms: { shapes: { value: this.pictures[0].falling }, top: { value: screenY + screenHeight / 2 - FALL.header } },
+      uniforms: { shapes: { value: lanePictures()[0].falling }, top: { value: top } },
       transparent: true,
       depthWrite: false,
       vertexShader: `
@@ -717,18 +706,18 @@ const shutdown = {
           gl_FragColor = vec4(picture.rgb * vColor, picture.a * smoothstep(top, top - 0.05, vHeight));
           #include <colorspace_fragment>
         }`,
-    }), FALL.most);
-    mesh.geometry.setAttribute('cell', new THREE.InstancedBufferAttribute(new Float32Array(FALL.most), 1));
+    }), most);
+    mesh.geometry.setAttribute('cell', new THREE.InstancedBufferAttribute(new Float32Array(most), 1));
     mesh.setColorAt(0, new THREE.Color());
-    mesh.position.z = screenZ + 0.002;
     mesh.count = 0;
     mesh.frustumCulled = false;      // it draws nothing unless the puzzle is being played
     place.add(mesh);
+    this.symbols.push(mesh);
     return mesh;
   },
 
   // Buttons share one picture; only their colour changes.
-  addButton(panel, cell, x, y, size) {
+  addButton(board, cell, x, y, size) {
     const geometry = new THREE.BoxGeometry(size, size, 0.05);
     const { uv } = geometry.attributes;
     for (let i = 0; i < uv.count; i++) {
@@ -737,24 +726,28 @@ const shutdown = {
       if (front) uv.setXY(i, ((cell % 8) + uv.getX(i)) / 8, (1 - Math.floor(cell / 8) + uv.getY(i)) / 2);
       else uv.setXY(i, 0.99, 0.1);
     }
-    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map: this.pictures[0].tiles }));
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map: lanePictures()[0].tiles }));
     mesh.position.set(x, y, 0.025);
-    panel.board.add(mesh);
-    return { mesh, panel, pressed: 0, flash: 0, hit: 0, flashColor: new THREE.Color() };
+    board.add(mesh);
+    return { mesh, pressed: 0, flash: 0, hit: 0, flashColor: new THREE.Color() };
   },
 
   // Shows controller buttons in the headset, and keys on a laptop.
   setPictures(inVr) {
     if (this.inVr === inVr) return;
     this.inVr = inVr;
-    const { tiles, falling } = this.pictures[inVr ? 1 : 0];
-    for (const { mesh } of [this.startButton, ...this.buttons]) mesh.material.map = tiles;
-    for (const panel of this.panels) panel.falling.material.uniforms.shapes.value = falling;
+    const { tiles, falling } = lanePictures()[inVr ? 1 : 0];
+    for (const { mesh } of [this.startButton, ...this.buttons]) {
+      if (mesh) mesh.material.map = tiles;
+    }
+    for (const symbols of this.symbols) symbols.material.uniforms.shapes.value = falling;
   },
 
-  newGame(settings, rhythm, random) {
-    this.rhythm = rhythm;
-    this.stages = createShutdownPuzzle(settings, random);
+  newGame(level, random) {
+    this.rhythm = level.rhythm;
+    this.stages = this.makeStages(level, random);
+    this.game += 1;
+    this.restarting = false;
     this.stage = 0;
     this.stop();
   },
@@ -762,7 +755,6 @@ const shutdown = {
   // ---- playing
 
   get current() { return this.stages[Math.min(this.stage, this.stages.length - 1)]; },
-  isLive(panelIndex) { return this.current.panels.includes(panelIndex); },
   get running() { return !['idle', 'done'].includes(this.state); },
 
   stop() {
@@ -774,7 +766,7 @@ const shutdown = {
 
   // Plans a whole attempt. The first symbols are already falling while four beats are counted in.
   start(beat) {
-    for (const code of KEY_LANES.flat()) keys.delete(code); // stop walking with keys that now play
+    for (const code of this.keyLanes.flat()) keys.delete(code); // stop walking with keys that now play
     this.state = 'count';
     this.countFrom = beat;
     this.playFrom = beat + 4;
@@ -783,13 +775,6 @@ const shutdown = {
     this.plan = [0, 1, 2, 3].map((i) => (
       { time: pulse.timeOf(beat + i), from: i === 3 ? 1320 : 880, length: 0.06, volume: 0.12 }
     ));
-  },
-
-  // The second panel sounds an octave lower.
-  toneOf(panel, button) {
-    return {
-      from: LANE_TONES[button] / (panel ? 2 : 1), type: panel ? 'triangle' : 'sine', volume: panel ? 0.24 : 0.16, length: 0.25,
-    };
   },
 
   flash(button, color, length = 0.25) {
@@ -807,7 +792,7 @@ const shutdown = {
   press(button, time, kind, source) {
     button.pressed = 1;
     const { panelIndex, index } = button;
-    if (!this.isLive(panelIndex)) return;
+    if (!this.takes(button)) return;
     if (['count', 'play', 'missed'].includes(this.state)) {
       const sincePlay = time - pulse.timeOf(this.playFrom);
       this.learnLag(panelIndex, index, sincePlay, kind);
@@ -890,9 +875,11 @@ const shutdown = {
 
   // ---- drawing
 
-  draw(time, holders, dt) {
-    const beat = pulse.beatAt(time);
-    const strength = pulse.strength(time);
+  // The number of beats counted in so far, up to four.
+  counted(beat) { return this.state === 'count' ? Math.floor(beat - this.countFrom) + 1 : 0; },
+
+  // Moves and colours the start button and, where the puzzle has them, the buttons to play with.
+  drawButtons(time, holders, dt) {
     const aimed = holders.map(({ target }) => target && target.item);
     const paint = (button, live) => {
       button.pressed = Math.max(0, button.pressed - dt * 6);
@@ -909,9 +896,94 @@ const shutdown = {
         if (aimed.includes(button) && live) color.setScalar(1.5);
       }
     };
-    for (const button of this.buttons) paint(button, this.isLive(button.panelIndex));
+    for (const button of this.buttons) {
+      if (button.mesh) paint(button, this.takes(button));
+    }
     paint(this.startButton, this.state === 'idle');
+    const strength = pulse.strength(time);
     if (this.state === 'idle' && !aimed.includes(this.startButton)) this.startButton.mesh.material.color.setRGB(0.6, 1.2 + strength, 1.6 + strength);
+  },
+};
+
+// ---------------------------------------------------------------- the shutdown puzzle
+
+// Two panels side by side, one for each hand. The buttons to press on the controller, or the keys,
+// fall down the screens. Each has to be pressed as it reaches the line at the bottom.
+// Stages use one hand or both, and a panel that is not in use stays dark.
+const shutdown = {
+  __proto__: rhythmPuzzle,
+  hint: 'Click the blue button, then press the keys on the line · R stops · N new game · Esc menu',
+  keyLanes: KEY_LANES,
+  handLanes: HAND_LANES,
+  buttons: [],                       // of both panels
+  symbols: [],
+  panels: [],
+  lamps: null,
+  drawn: '',
+
+  // ---- building
+
+  build(group) {
+    const boxes = [];
+    const lamps = [];
+    this.panels = SHUTDOWN_ANGLES.map((angle) => {
+      const { width, depth, boardHeight, screenWidth, screenHeight, screenY, screenZ } = CONSOLE;
+      const place = new THREE.Group();
+      const middle = consoleMatrix(angle);
+      place.applyMatrix4(middle);
+      group.add(place);
+      const add = (color, ...at) => boxes.push({ color, matrix: middle.clone().multiply(placed(...at)) });
+      const top = boardHeight - 0.26;
+      add(0x4a4247, 0, top / 2, -depth / 2 - 0.02, width - 0.1, top, depth - 0.06);
+      add(0x2c2a33, 0, screenY, screenZ - 0.05, screenWidth + 0.08, screenHeight + 0.08, 0.08);
+      add(0x4a4247, 0, screenY - 0.3, screenZ - 0.12, 0.3, 0.7, 0.08);
+
+      // The board leans back a little, to face someone standing in front of it.
+      const board = new THREE.Group();
+      board.position.set(0, boardHeight, -0.2);
+      board.rotation.x = -0.42;
+      place.add(board);
+      board.updateMatrix();
+      boxes.push({ color: 0x35323c, matrix: middle.clone().multiply(board.matrix).multiply(placed(0, 0, -0.05, width - 0.1, 0.56, 0.1)) });
+      lamps.push({ color: 0xffffff, matrix: middle.clone().multiply(board.matrix).multiply(placed(0.44, -0.15, 0.01, 0.12, 0.12, 0.03)) });
+
+      const screen = addPanel(screenWidth, screenHeight, 700, place);
+      screen.mesh.position.set(0, screenY, screenZ - 0.005);
+      const falling = this.addSymbols(place, screenY + screenHeight / 2 - FALL.header, FALL.most);
+      falling.position.z = screenZ + 0.002;
+      return { place, board, screen, falling };
+    });
+    drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
+    const lampShape = new THREE.CylinderGeometry(0.5, 0.5, 1, 20).rotateX(Math.PI / 2);
+    this.lamps = drawCopies(group, lampShape, new THREE.MeshBasicMaterial(), lamps);
+    this.startButton = this.addButton(this.panels[1].board, START_CELL, 0, -0.15, 0.17);
+    this.buttons = this.panels.flatMap((panel, panelIndex) => Array.from({ length: LANES }, (_, index) => (
+      Object.assign(this.addButton(panel.board, panelIndex * LANES + index, this.laneX(index), 0.1, 0.19), { panelIndex, index })
+    )));
+  },
+
+  // ---- what this puzzle does its own way
+
+  makeStages: (level, random) => createShutdownPuzzle(level.shutdown, random),
+  isLive(panelIndex) { return this.current.panels.includes(panelIndex); },
+  takes({ panelIndex }) { return this.isLive(panelIndex); },
+
+  get places() { return this.panels.map(({ place }) => place); },
+  setRise() {},                      // it is up from the start
+
+  // The second panel sounds an octave lower.
+  toneOf(panel, button) {
+    return {
+      from: LANE_TONES[button] / (panel ? 2 : 1), type: panel ? 'triangle' : 'sine', volume: panel ? 0.24 : 0.16, length: 0.25,
+    };
+  },
+
+  // ---- drawing
+
+  draw(time, holders, dt) {
+    const beat = pulse.beatAt(time);
+    const strength = pulse.strength(time);
+    this.drawButtons(time, holders, dt);
 
     // The lamps blink on the beat.
     const lampColor = new THREE.Color();
@@ -925,8 +997,8 @@ const shutdown = {
     this.panels.forEach(({ falling }, i) => this.drawFalling(falling, i, this.state === 'missed' ? this.stoppedAt : beat));
 
     // The screens are only painted again when something on them changes.
-    const counted = this.state === 'count' ? Math.floor(beat - this.countFrom) + 1 : 0;
-    const wanted = [this.state, this.stage, counted, this.drawnGame, this.inVr].join();
+    const counted = this.counted(beat);
+    const wanted = [this.state, this.stage, counted, this.game, this.inVr].join();
     if (wanted === this.drawn) return;
     this.drawn = wanted;
     this.panels.forEach(({ screen }, i) => screen.draw((ctx, w, h) => this.drawScreen(ctx, w, h, i, counted)));
@@ -1008,6 +1080,8 @@ const shutdown = {
     });
     if (this.state === 'done') {
       drawSymbol(ctx, 'M12 52L26 38L42 54L76 18L90 32L42 82Z', width / 2 - 90, height / 2 - 75, 180, COLORS.green);
+      // The screen nearest to the next puzzle points the way there.
+      if (panel === 1) drawSymbol(ctx, ARROW, width / 2 + 165, height / 2 - 35, 100, lit);
       return;
     }
 
@@ -1021,7 +1095,7 @@ const shutdown = {
     }
     ctx.fillStyle = '#24364c';
     ctx.fillRect(0, line - size * 0.72, width, size * 1.44);
-    const { image } = this.pictures[this.inVr ? 1 : 0].falling;
+    const { image } = lanePictures()[this.inVr ? 1 : 0].falling;
     ctx.globalAlpha = 0.3;
     for (let i = 0; i < LANES; i++) {
       const x = width / 2 + this.laneX(i) * pixels - size / 2;
@@ -1031,13 +1105,185 @@ const shutdown = {
   },
 };
 
+// ---------------------------------------------------------------- the pistons puzzle
+
+// Four pistons in a row, two for each hand. Each pumps on its own beats, in a pattern that comes
+// round again and again. A piston's button has to be pressed as its cap reaches the ring. Two caps
+// on one piston need two quick presses. Pistons that are not in use stay down and dark.
+const PISTON = {
+  gap: 0.27,                         // between the middles of two pistons
+  z: -0.24,
+  low: 0.93, ring: 1.36,             // the height of a cap at rest, and at the ring
+  cap: 0.078, thick: 0.1,
+  symbol: 0.092,
+  tones: [196, 262, 330, 392],
+};
+const PISTON_KEYS = [['KeyD', 'KeyF'], ['KeyJ', 'KeyK']];
+const PISTON_BUTTONS = [['grip', 'trigger'], ['trigger', 'grip']];
+
+const pistons = {
+  __proto__: rhythmPuzzle,
+  hint: 'Click the blue button, then press each key as its piston reaches the ring · R stops · N new game · Esc menu',
+  keyLanes: PISTON_KEYS,
+  handLanes: PISTON_BUTTONS,
+  hatch: 0,                          // which one it rises from
+  buttons: [],                       // the pistons, from left to right
+  symbols: [],
+  place: null,                       // the console, which moves up and down as a whole
+  metal: null, rings: null, lamps: null, labels: null,
+
+  // ---- building
+
+  build(group) {
+    const place = new THREE.Group();
+    place.applyMatrix4(consoleMatrix(sideAngle(HATCH_SIDES[this.hatch])));
+    group.add(place);
+    this.place = place;
+
+    const boxes = [];
+    const add = (color, ...at) => boxes.push({ color, matrix: placed(...at) });
+    const { gap, z, ring } = PISTON;
+    const width = gap * 4 + 0.14;
+    add(0x4a4247, 0, 0.32, -0.27, width, 0.64, 0.5);
+    add(0x35323c, 0, 0.66, -0.27, width + 0.04, 0.04, 0.54);
+    // A dark plate behind the pistons keeps the glow of the crystal out of the way.
+    add(0x24222b, 0, 1.13, -0.42, width, 0.94, 0.04);
+    for (const side of [-1, 1]) add(0x5d5054, side * (width / 2), 1.13, -0.42, 0.05, 0.98, 0.09);
+    add(0x5d5054, 0, 1.62, -0.42, width + 0.05, 0.05, 0.09);
+    for (let i = 0; i < 4; i++) add(0x8d7f7c, this.pistonX(i), ring, (z - 0.42) / 2 - 0.05, 0.03, 0.025, 0.1);
+
+    // The board leans back, to face someone standing in front of it.
+    const board = new THREE.Group();
+    board.position.set(0, 0.77, -0.06);
+    board.rotation.x = -0.5;
+    place.add(board);
+    board.updateMatrix();
+    boxes.push({ color: 0x35323c, matrix: board.matrix.clone().multiply(placed(0, 0, -0.05, width, 0.22, 0.1)) });
+    drawCopies(place, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
+
+    // Housings stand still. Shafts and caps, of which there can be two, move.
+    const tube = new THREE.CylinderGeometry(1, 1, 1, 20);
+    const housings = [0, 1, 2, 3].map((i) => ({ color: 0x6d6070, matrix: placed(this.pistonX(i), 0.76, z, 0.095, 0.2, 0.095) }));
+    const moving = Array.from({ length: 12 }, () => ({ color: 0xffffff, matrix: placed(0, 0, 0, 0, 0, 0) }));
+    this.metal = drawCopies(place, tube, new THREE.MeshLambertMaterial(), [...housings, ...moving]);
+    const hoop = new THREE.TorusGeometry(0.091, 0.008, 6, 28).rotateX(Math.PI / 2);
+    this.rings = drawCopies(place, hoop, new THREE.MeshBasicMaterial(), housings.map((_, i) => (
+      { color: 0xffffff, matrix: placed(this.pistonX(i), ring, z, 1, 1, 1) }
+    )));
+    this.labels = this.addSymbols(place, 9, 8);
+    this.labels.position.z = z + 0.102; // just in front of the ring, so that it never crosses the picture
+
+    // On the board: four lamps for the count in, the start button, and a lamp for each stage.
+    const lamp = new THREE.CylinderGeometry(0.5, 0.5, 1, 16).rotateX(Math.PI / 2);
+    const lampAt = (x, size) => ({ color: 0xffffff, matrix: board.matrix.clone().multiply(placed(x, 0, 0.005, size, size, 0.02)) });
+    this.lamps = drawCopies(place, lamp, new THREE.MeshBasicMaterial(), [
+      ...[0, 1, 2, 3].map((i) => lampAt(-0.45 + i * 0.09, 0.05)), ...[0, 1, 2].map((i) => lampAt(0.27 + i * 0.09, 0.05)),
+    ]);
+    this.startButton = this.addButton(board, START_CELL, 0, 0, 0.17);
+    this.buttons = [0, 1, 2, 3].map((i) => (
+      { panelIndex: Math.floor(i / 2), index: i % 2, pressed: 0, flash: 0, hit: 0, flashColor: new THREE.Color() }
+    ));
+    for (const mesh of [this.metal, this.rings, this.lamps]) mesh.frustumCulled = false; // their parts move
+    this.setRise(0);
+  },
+
+  pistonX: (i) => (i - 1.5) * PISTON.gap,
+  get places() { return [this.place]; },
+
+  // How far it has come up: 0 is under the floor and 1 all the way up.
+  setRise(part) {
+    this.place.visible = part > 0;
+    this.place.position.y = -RISE.depth * (1 - THREE.MathUtils.smootherstep(part, 0, 1));
+  },
+
+  // ---- what this puzzle does its own way
+
+  makeStages: (level, random) => createPistonsPuzzle(level.pistons, random),
+  takes({ panelIndex, index }) { return this.current.pistons.includes(panelIndex * 2 + index); },
+  toneOf: (panel, button) => ({ from: PISTON.tones[panel * 2 + button], type: 'triangle', volume: 0.22, length: 0.22 }),
+
+  // ---- drawing
+
+  draw(time, holders, dt) {
+    if (!this.place.visible) return;
+    this.drawButtons(time, holders, dt);
+    const beat = pulse.beatAt(time);
+    const strength = pulse.strength(time);
+    const moving = this.judge && ['count', 'play', 'missed'].includes(this.state);
+    const missed = this.state === 'missed';
+    const at = (missed ? this.stoppedAt : beat) - this.playFrom;
+    const wrong = missed ? this.judge.notes[this.judge.next] : null;
+    const color = new THREE.Color();
+    const matrix = new THREE.Matrix4();
+    const pictures = (this.inVr ? HAND_LANES : KEY_LANES).flat();
+    const { z, low, ring, cap, thick, symbol } = PISTON;
+    const stroke = ring - low;
+    let labels = 0;
+
+    this.buttons.forEach((button, i) => {
+      button.flash = Math.max(0, button.flash - dt);
+      button.hit = Math.max(0, button.hit - dt * 3);
+      const live = this.takes(button) && this.state !== 'done';
+      // One that was missed stays where it should have been hit.
+      const isWrong = Boolean(wrong) && wrong.panel * 2 + wrong.button === i;
+      const { height, double } = moving && live ? pistonAt(this.current.strokes, i, isWrong ? Math.min(at, wrong.beat) : at) : { height: 0, double: false };
+      const x = this.pistonX(i);
+      const top = low + height * stroke;
+      this.metal.setMatrixAt(4 + i, matrix.copy(placed(x, (0.7 + top) / 2, z, 0.034, top - 0.7, 0.034)));
+      this.metal.setColorAt(4 + i, color.set(live ? 0xc9c2cc : 0x4d4a55));
+
+      // The second cap is as far below the first as a piston moves in half a beat.
+      [0, 1].forEach((k) => {
+        const y = top - k * 0.5 * stroke / PISTON_RISE;
+        const shown = k === 0 || double;
+        this.metal.setMatrixAt(8 + k * 4 + i, matrix.copy(shown ? placed(x, y, z, cap, thick, cap) : placed(x, y, z, 0, 0, 0)));
+        const lane = LANE_COLORS[i];
+        color.set(isWrong ? COLORS.red : lane).multiplyScalar(live ? 0.42 : 0.12);
+        this.metal.setColorAt(8 + k * 4 + i, color);
+        if (!shown || !live) return;
+        this.labels.setMatrixAt(labels, matrix.makeScale(symbol, symbol, 1).setPosition(x, y, 0));
+        this.labels.setColorAt(labels, color.set(isWrong ? COLORS.red : lane));
+        const lanes = this.inVr ? this.handLanes : this.keyLanes;
+        const name = lanes[button.panelIndex][button.index];
+        this.labels.geometry.attributes.cell.setX(labels, pictures.indexOf(name, button.panelIndex * LANES));
+        labels += 1;
+      });
+
+      // The ring flashes green for a press in time, and red for a mistake.
+      if (isWrong) color.setRGB(4, 0.3, 0.2);
+      else if (button.hit) color.setRGB(0.08, 1, 0.25).multiplyScalar(0.6 + 0.6 * button.hit);
+      else color.setRGB(0.75, 0.9, 1).multiplyScalar(live ? 0.75 : 0.08);
+      this.rings.setColorAt(i, color);
+      const size = 1 + 0.25 * button.hit;
+      this.rings.setMatrixAt(i, matrix.copy(placed(x, ring, z, size, 1, size)));
+    });
+    this.labels.count = labels;
+
+    const counted = this.counted(beat);
+    for (let i = 0; i < 4; i++) {
+      if (this.state === 'count') color.setRGB(0.43, 0.89, 1).multiplyScalar(i < counted ? 1.2 : 0.12);
+      else color.setRGB(1, 0.75, 0.55).multiplyScalar(this.state === 'done' ? 0.06 : 0.06 + strength * 0.8);
+      this.lamps.setColorAt(i, color);
+    }
+    for (let i = 0; i < 3; i++) {
+      const used = i < this.stages.length;
+      if (i < this.stage) color.set(COLORS.green);
+      else color.setRGB(0.43, 0.89, 1).multiplyScalar(!used ? 0 : i === this.stage ? 0.7 : 0.12);
+      this.lamps.setColorAt(4 + i, color);
+    }
+    this.labels.geometry.attributes.cell.needsUpdate = true;
+    for (const mesh of [this.metal, this.rings, this.labels]) mesh.instanceMatrix.needsUpdate = true;
+    for (const mesh of [this.metal, this.rings, this.labels, this.lamps]) mesh.instanceColor.needsUpdate = true;
+  },
+};
+
 // ---------------------------------------------------------------- the engine room
 
 const engineRoom = {
-  hint: 'Click the blue button, then press the keys on the line · R stops · N new game · Esc menu',
-  start: { x: RING_CENTER.x, z: RING_CENTER.z + RING.radius - 0.9 },
   group: new THREE.Group(),
-  puzzle: shutdown,                  // the one being played; more will follow it
+  puzzles: [shutdown, pistons],      // in the order they are played
+  step: 0,                           // the one being played
+  rise: 1,                           // how far that one has come up out of the floor, from 0 to 1
   exit: null,                        // the door to the bridge
   shutter: 0,                        // the way in: 0 is open, 1 is shut
   crystal: null,
@@ -1049,7 +1295,8 @@ const engineRoom = {
     scene.add(group);
     const { shell, glow } = buildRing(group);
     this.glow = glow;
-    shutdown.build(group);
+    this.hatches = createHatches(group);
+    for (const puzzle of this.puzzles) puzzle.build(group);
 
     this.gate = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, DOOR.height, 0.08), new THREE.MeshLambertMaterial({ color: 0x8d7f7c }));
     group.add(this.gate);
@@ -1077,23 +1324,91 @@ const engineRoom = {
     group.updateMatrixWorld(true);
   },
 
+  get puzzle() { return this.puzzles[this.step]; },
+  get hint() { return this.puzzle.hint; },
+
+  // Where a new game puts you: just inside the door, or in front of the puzzle it starts at.
+  get start() {
+    if (this.step === 0) return { x: RING_CENTER.x, z: RING_CENTER.z + RING.radius - 0.9, yaw: 0 };
+    const angle = sideAngle(HATCH_SIDES[this.puzzle.hatch]);
+    const out = CONSOLE.distance + 1;
+    return { x: RING_CENTER.x - Math.sin(angle) * out, z: RING_CENTER.z + Math.cos(angle) * out, yaw: -angle, pitch: -0.2 };
+  },
+
   newGame(random, level) {
     pulse.setTempo(level.rhythm.bpm);
-    shutdown.drawnGame = (shutdown.drawnGame || 0) + 1;
-    shutdown.restarting = false;
-    shutdown.newGame(level.shutdown, level.rhythm, random);
-    this.crystal.setTendrils(shutdown.stages.length);
-    this.heat = shutdown.stages.map(() => 1);
+    for (const puzzle of this.puzzles) puzzle.newGame(level, random);
+    const count = this.puzzles.reduce((sum, { stages }) => sum + stages.length, 0);
+    this.crystal.setTendrils(count);
+    this.heat = new Array(count).fill(1);
     setDoor(this.exit, 'locked');
     this.exit.slide = 0;
+    this.goTo(0);
+  },
+
+  // Starts at a puzzle, with those before it finished and this one already up.
+  goTo(step) {
+    this.puzzles.slice(0, step).forEach((puzzle) => {
+      puzzle.stage = puzzle.stages.length;
+      puzzle.stop();
+    });
+    this.step = step;
+    this.puzzles.forEach((puzzle, i) => this.setRise(puzzle, i <= step ? 1 : 0));
+    this.rise = 1;
+  },
+
+  // Opens the hatch first, and then lifts the console through it.
+  setRise(puzzle, part) {
+    if (puzzle.hatch === undefined) return;
+    if (part === 0 || part === 1) this.hatches.setGlow(puzzle.hatch, 0);
+    this.hatches.setOpen(puzzle.hatch, THREE.MathUtils.smoothstep(part, 0, RISE.open));
+    puzzle.setRise(THREE.MathUtils.clamp((part - RISE.open) / (1 - RISE.open), 0, 1));
+  },
+
+  // The next puzzle comes up out of the floor, with a rumble and a knock at the end.
+  callNext(time) {
+    this.step += 1;
+    this.rise = 0;
+    hint.textContent = this.hint;
+    playTones([523, 659, 784], 0.25);
+    pulse.sound(time, { from: 60, to: 90, length: 0.8, volume: 0.3, type: 'sawtooth' });
+  },
+
+  // Whether you would see it rise, instead of only finding it there.
+  seesNext() {
+    const head = headPosition(new THREE.Vector3());
+    const spot = this.puzzle.places[0].position;
+    const ahead = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion())).setY(0).normalize();
+    const there = new THREE.Vector3(spot.x + RING_CENTER.x - head.x, 0, spot.z + RING_CENTER.z - head.z).normalize();
+    const around = new THREE.Vector2(head.x - RING_CENTER.x, head.z - RING_CENTER.z).normalize()
+      .dot(new THREE.Vector2(spot.x, spot.z).normalize());
+    return around > Math.cos(RISE.within) && ahead.dot(there) > 0.75;
+  },
+
+  moveNext(time, dt) {
+    const { seconds, open } = RISE;
+    const waiting = this.rise === open;
+    if (waiting && !this.seesNext()) {
+      this.hatches.setGlow(this.puzzle.hatch, pulse.strength(time));
+      return;
+    }
+    if (waiting) {
+      this.hatches.setGlow(this.puzzle.hatch, 0);
+      const left = seconds * (1 - open);
+      pulse.sound(time, { from: 48, to: 85, length: left + 1, volume: 0.35, type: 'sawtooth' });
+      pulse.sound(time + left, { from: 140, to: 45, length: 0.3, volume: 0.5 });
+    }
+    this.rise = Math.min(this.rise < open ? open : 1, this.rise + dt / seconds);
+    this.setRise(this.puzzle, this.rise);
   },
 
   // Stops the attempt. On hard that starts the puzzle over, so it is no way around a mistake.
   reset() {
-    const running = ['count', 'play', 'missed'].includes(shutdown.state);
-    if (running && shutdown.rhythm.restart === 'puzzle') shutdown.stage = 0;
-    shutdown.restarting = false;
-    shutdown.stop();
+    const { puzzle } = this;
+    const running = ['count', 'play', 'missed'].includes(puzzle.state);
+    if (running && puzzle.rhythm.restart === 'puzzle') puzzle.stage = 0;
+    puzzle.restarting = false;
+    puzzle.stop();
   },
 
   // ---- moving around
@@ -1127,7 +1442,8 @@ const engineRoom = {
   findTarget(origin, nearReach) {
     const toExit = findDoorButton(this.exit, this.blockers, origin, nearReach);
     if (toExit) return toExit;
-    const items = [shutdown.startButton];
+    const { puzzle } = this;
+    const items = this.rise === 1 ? [puzzle.startButton] : [];
     const point = new THREE.Vector3();
     const near = items.find(({ mesh }) => mesh.getWorldPosition(point).distanceTo(origin) < nearReach);
     const hit = near ? null : raycaster.intersectObjects([...this.blockers, ...items.map(({ mesh }) => mesh)], false)[0];
@@ -1136,40 +1452,41 @@ const engineRoom = {
     return {
       item,
       point: hit ? hit.point : item.mesh.getWorldPosition(new THREE.Vector3()),
-      press: (holder, time) => shutdown.pressStart(time),
+      press: (holder, time) => puzzle.pressStart(time),
     };
   },
 
   // While a puzzle is running, its buttons and keys do nothing else.
-  get takesButtons() { return game.room === 'engine' && shutdown.running; },
+  get takesButtons() { return game.room === 'engine' && this.puzzle.running; },
 
   // A key, by its code. Says whether the puzzle used it.
   pressKey(code, time) {
-    if (code === 'Enter' && game.room === 'engine' && this.isNear()) shutdown.pressStart(time);
-    return this.takesButtons && this.pressLane(KEY_LANES, null, code, 'key', time);
+    if (code === 'Enter' && game.room === 'engine' && this.rise === 1 && this.isNear()) this.puzzle.pressStart(time);
+    return this.takesButtons && this.pressLane(this.puzzle.keyLanes, null, code, 'key', time);
   },
 
   // A button on a controller: 'trigger', 'grip', 'A', 'B', 'X' or 'Y'.
   pressController(handedness, name, time) {
-    return this.takesButtons && this.pressLane(HAND_LANES, handedness === 'left' ? 0 : 1, name, 'hand', time);
+    return this.takesButtons && this.pressLane(this.puzzle.handLanes, handedness === 'left' ? 0 : 1, name, 'hand', time);
   },
 
   pressLane(lanes, panel, name, kind, time) {
-    const button = shutdown.buttons.find(({ panelIndex, index }) => (
+    const { puzzle } = this;
+    const button = puzzle.buttons.find(({ panelIndex, index }) => (
       (panel === null || panel === panelIndex) && lanes[panelIndex][index] === name
     ));
     if (!button) return false;
-    shutdown.lastKind = kind;
-    shutdown.press(button, time, kind, panel === null ? name : `${panel} ${name}`);
+    puzzle.lastKind = kind;
+    puzzle.press(button, time, kind, panel === null ? name : `${panel} ${name}`);
     return true;
   },
 
-  releaseKey(code, time) { shutdown.release(code, time); },
-  releaseController(handedness, name, time) { shutdown.release(`${handedness === 'left' ? 0 : 1} ${name}`, time); },
+  releaseKey(code, time) { this.puzzle.release(code, time); },
+  releaseController(handedness, name, time) { this.puzzle.release(`${handedness === 'left' ? 0 : 1} ${name}`, time); },
 
   isNear() {
     const head = headPosition(new THREE.Vector3());
-    return shutdown.panels.some(({ place }) => Math.hypot(head.x - RING_CENTER.x - place.position.x, head.z - RING_CENTER.z - place.position.z) < PUZZLE_REACH);
+    return this.puzzle.places.some(({ position }) => Math.hypot(head.x - RING_CENTER.x - position.x, head.z - RING_CENTER.z - position.z) < PUZZLE_REACH);
   },
 
   // ---- every frame
@@ -1182,27 +1499,30 @@ const engineRoom = {
     this.gate.position.set(0, DOOR.height * (1.5 - this.shutter), RING.radius + 0.06);
     this.gate.visible = this.shutter > 0;
 
-    shutdown.setPictures(renderer.xr.isPresenting);
+    for (const puzzle of this.puzzles) puzzle.setPictures(renderer.xr.isPresenting);
     const time = pulse.now();
+    const finished = () => this.puzzle.state === 'done' && this.step === this.puzzles.length - 1;
     if (inside && active) {
-      pulse.volume = 0.25 + 0.75 * (this.heat.reduce((sum, heat) => sum + heat, 0) / this.heat.length);
-      if (shutdown.state === 'done') pulse.volume = 0;
+      pulse.volume = finished() ? 0 : 0.25 + 0.75 * (this.heat.reduce((sum, heat) => sum + heat, 0) / this.heat.length);
       pulse.update(time);
-      shutdown.update(time, this.isNear());
-      if (shutdown.state === 'done' && this.exit.state === 'locked') {
+      if (this.rise < 1) this.moveNext(time, dt);
+      this.puzzle.update(time, this.isNear());
+      if (this.puzzle.state === 'done' && !finished()) this.callNext(time);
+      if (finished() && this.exit.state === 'locked') {
         setDoor(this.exit, 'ready');
         playTones([523, 659, 784, 1047], 0.3);
       }
-    } else if (!['idle', 'done'].includes(shutdown.state)) {
+    } else if (this.puzzle.running) {
       this.reset(); // the menu is open
     }
-    shutdown.draw(time, holders, dt);
+    for (const puzzle of this.puzzles) puzzle.draw(time, holders, dt);
     updateDoor(this.exit, holders, dt);
 
     // Each finished stage cuts off some of the energy, until the crystal goes dark.
-    this.heat = this.heat.map((heat, i) => THREE.MathUtils.clamp(heat + (i < shutdown.stage ? -dt : dt) / 0.8, 0, 1));
+    const cleared = this.puzzles.reduce((sum, { stage }) => sum + stage, 0);
+    this.heat = this.heat.map((heat, i) => THREE.MathUtils.clamp(heat + (i < cleared ? -dt : dt) / 0.8, 0, 1));
     this.crystal.update(this.heat, pulse.strength(time), dt);
-    const lit = shutdown.state === 'done' ? 0.08 : 0.15 + 0.8 * pulse.strength(time);
+    const lit = finished() ? 0.08 : 0.15 + 0.8 * pulse.strength(time);
     this.glow.material.color.setRGB(0.5, 0.2, 1).multiplyScalar(lit);
   },
 };

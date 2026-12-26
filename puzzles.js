@@ -423,6 +423,65 @@ function createShutdownPuzzle({ stages }, random, buttons = 4) {
   return stages.map((stage) => createShutdownStage(stage, buttons, random));
 }
 
+// ---------------------------------------------------------------- pistons
+
+const PISTON_RISE = 1.5;             // beats a piston takes to reach the ring
+
+// One stage: a pattern of strokes that comes round again and again, so that each piston pumps on
+// its own beats. The pattern has taps strokes, some of them double, and rests in between.
+// A piston never strokes twice in a row, so that it has time to come down.
+function createPistonsStage({ count, taps, rests = 0, doubles = 0, loops }, random) {
+  // The middle two first, then one on the outside. Two pistons are one for each hand.
+  const pistons = [1, 2, ...shuffle([0, 3], random)].slice(0, count).sort();
+  let order;
+  do {
+    // Everyone gets a turn, and the rest is chance.
+    order = [...pistons];
+    while (order.length < taps) order.push(pistons[Math.floor(random() * count)]);
+    order = shuffle(order, random);
+  } while (order.some((piston, i) => piston === order[(i + 1) % taps]));
+
+  const places = order.map((_, i) => i);
+  const restAfter = shuffle(places, random).slice(0, rests);
+  const doubled = shuffle(places, random).slice(0, doubles);
+  const strokes = [];
+  let beat = 0;
+  for (let loop = 0; loop < loops; loop++) {
+    order.forEach((piston, i) => {
+      strokes.push({ piston, beat, double: doubled.includes(i) });
+      beat += restAfter.includes(i) ? 2 : 1;
+    });
+  }
+  // The same as presses, for the judge. Panel is the hand and button its piston, 0 or 1.
+  const notes = strokes.flatMap(({ piston, beat: at, double }) => (double ? [at, at + 0.5] : [at]).map((when) => (
+    { beat: when, panel: Math.floor(piston / 2), button: piston % 2, length: 0 }
+  )));
+  return { pistons, strokes, notes };
+}
+
+function createPistonsPuzzle({ stages }, random) {
+  return stages.map((stage) => createPistonsStage(stage, random));
+}
+
+// Where a piston is at a beat: a height of 0 is at rest, and 1 has the cap at the ring. It always
+// rises at the same speed. A double carries on until its second cap reaches the ring.
+function pistonAt(strokes, piston, beat) {
+  const FALL_BEATS = 0.4;
+  let height = 0;
+  let double = false;
+  for (const stroke of strokes) {
+    if (stroke.piston !== piston || beat < stroke.beat - PISTON_RISE) continue;
+    const end = stroke.beat + (stroke.double ? 0.5 : 0);
+    const top = 1 + (end - stroke.beat) / PISTON_RISE;
+    const now = beat <= end ? 1 + (beat - stroke.beat) / PISTON_RISE : top * (1 - (beat - end) / FALL_BEATS);
+    if (now > height) ({ double } = stroke);
+    height = Math.max(height, now);
+  }
+  return { height, double };
+}
+
+// ---------------------------------------------------------------- judging
+
 // Follows one attempt at a sequence. Times are in seconds from its first beat, and window is how
 // far off a press may be. The first mistake ends the attempt.
 function createJudge(notes, secondsPerBeat, window) {
@@ -474,6 +533,6 @@ function createJudge(notes, secondsPerBeat, window) {
 if (typeof module !== 'undefined') {
   module.exports = {
     createRandom, shuffle, permutations, createMatchPuzzle, createRoutePuzzle, traceRoute, createScannerPuzzle, crystalViews,
-    createWiring, createShutdownPuzzle, createJudge,
+    createWiring, createShutdownPuzzle, createPistonsPuzzle, pistonAt, createJudge,
   };
 }

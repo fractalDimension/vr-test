@@ -22,6 +22,9 @@ const LEVELS = {
     shutdown: {
       stages: [{ pieces: ['tap', 'rest'], hits: 6, panel: 1 }, { pieces: ['tap', 'rest'], hits: 9, panel: 0 }],
     },
+    // Each stage is a pattern that comes round a number of times, its loops. taps are the strokes in
+    // it and count the pistons that take part.
+    pistons: { stages: [{ count: 2, taps: 2, loops: 3 }, { count: 3, taps: 3, rests: 1, loops: 3 }] },
   },
   medium: {
     name: 'Medium',
@@ -36,6 +39,13 @@ const LEVELS = {
         { pieces: ['tap', 'rest', 'double'], hits: 14, changes: 2 },
       ],
     },
+    pistons: {
+      stages: [
+        { count: 2, taps: 4, rests: 1, loops: 2 },
+        { count: 3, taps: 4, rests: 1, loops: 3 },
+        { count: 4, taps: 6, rests: 1, doubles: 1, loops: 2 },
+      ],
+    },
   },
   hard: {
     name: 'Hard',
@@ -48,6 +58,13 @@ const LEVELS = {
         { pieces: ['tap', 'rest', 'double'], hits: 10, panel: 1 },
         { pieces: ['tap', 'rest', 'double', 'hold'], hits: 14, panel: 0 },
         { pieces: ['tap', 'rest', 'double', 'hold'], hits: 18, changes: 4 },
+      ],
+    },
+    pistons: {
+      stages: [
+        { count: 2, taps: 4, rests: 1, doubles: 1, loops: 2 },
+        { count: 3, taps: 6, rests: 1, doubles: 1, loops: 2 },
+        { count: 4, taps: 7, rests: 1, doubles: 2, loops: 2 },
       ],
     },
   },
@@ -2076,7 +2093,7 @@ for (const type of Object.values(puzzleTypes)) cargoBay.add(type.group);
 const game = {
   type: null, level: 'medium', number: 0, solved: false,
   room: 'cargo',                     // where the player is: 'cargo' or 'engine'
-  startRoom: 'cargo',                // where a new game starts
+  startRoom: 'cargo',                // where a new game starts: also 'pistons', the engine room's second puzzle
 };
 
 function enterRoom(room) {
@@ -2116,7 +2133,8 @@ function newGame(number = 1000 + Math.floor(Math.random() * 9000), typeName = ''
   type.create(random, settings);
   type.reset();
   engineRoom.newGame(createRandom(number + 1e6), LEVELS[game.level]);
-  enterRoom(game.startRoom);
+  if (game.startRoom === 'pistons') engineRoom.goTo(1);
+  enterRoom(game.startRoom === 'cargo' ? 'cargo' : 'engine');
   moveToStart();
 }
 
@@ -2127,7 +2145,7 @@ function setLevel(level) {
 }
 
 function setStartRoom(room) {
-  if (!['cargo', 'engine'].includes(room)) return;
+  if (!['cargo', 'engine', 'pistons'].includes(room)) return;
   game.startRoom = room;
   for (const input of roomInputs) input.checked = input.value === room;
 }
@@ -2347,17 +2365,18 @@ function headPosition(target) {
 function moveToStart() {
   const { start } = game.room === 'engine' ? engineRoom : game.type;
   rig.position.set(start.x, 0, start.z);
-  Object.assign(lastFree, start);
-  rig.rotation.y = 0;
+  Object.assign(lastFree, { x: start.x, z: start.z });
+  const { yaw = 0 } = start;
+  rig.rotation.y = yaw;
   if (renderer.xr.isPresenting) {
     // Put the head at the start and face the screen, wherever the player is in the real room.
     const local = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-    rig.rotation.y = Math.atan2(local.x, -local.z);
+    rig.rotation.y = Math.atan2(local.x, -local.z) + yaw;
     const head = headPosition(new THREE.Vector3());
     rig.position.x += start.x - head.x;
     rig.position.z += start.z - head.z;
   } else {
-    pitch = -0.05;
+    pitch = start.pitch || -0.05;
     camera.rotation.x = pitch;
   }
 }
@@ -2953,7 +2972,8 @@ function frame(milliseconds) {
 }
 
 // Add ?shipment=1234 to the address to replay a particular puzzle. ?puzzle=scanner picks its
-// type and ?difficulty=hard its difficulty. ?room=engine starts in the engine room.
+// type and ?difficulty=hard its difficulty. ?room=engine starts in the engine room,
+// and ?room=pistons there with its first puzzle already finished.
 const options = new URLSearchParams(window.location.search);
 const requested = Number(options.get('shipment'));
 engineRoom.build();
