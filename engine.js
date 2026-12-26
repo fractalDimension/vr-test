@@ -51,7 +51,7 @@ const CRYSTAL = {
 const LANE = 0.21;                   // between the middles of two buttons, and of the symbols that fall towards them
 const FALL = {
   beats: 2.5,                        // how long a symbol is in view before it has to be pressed
-  size: 0.094,
+  size: 0.094, controllerSize: 0.15, // of a key, and of a picture of a controller
   line: 0.09, header: 0.09,          // from the bottom of the screen to the line, and from the top to where they appear
   most: 48,                          // drawn at once on one screen
 };
@@ -651,6 +651,157 @@ function lanePictures() {
   return madePictures;
 }
 
+// ---------------------------------------------------------------- pictures of a controller
+
+// Where the parts of a Touch controller are, as the player sees the right one in their hand. The
+// left one is its mirror image. The order from left to right is the real one too: grip, B, A and trigger.
+const PARTS = ['grip', 'upper', 'lower', 'trigger'];
+const PART_COLORS = { grip: '#b79bff', upper: '#ffd166', lower: '#6fe3ff', trigger: '#ff8fc7' };
+const partOf = (name) => ({ A: 'lower', X: 'lower', B: 'upper', Y: 'upper' }[name] || name);
+
+// The small picture that falls: a whole controller, on a 100 by 100 square, with one part lit up
+// and larger than it really is.
+const ICON = {
+  body: 'M17 57A33 33 0 1 1 74 80L76 99H50L49 90A33 33 0 0 1 17 57Z',
+  trigger: 'M25 20Q25 2 40 2H60Q75 2 75 20Q50 13 25 20Z',
+  triggerLit: 'M17 25Q17 0 38 0H62Q83 0 83 25Q50 13 17 25Z',
+  grip: 'M12 71Q12 66 17 66H24Q29 66 31 71L36 88Q37 95 30 95H20Q12 95 12 87Z',
+  gripLit: 'M2 66Q2 58 10 58H24Q33 58 35 66L42 88Q44 98 34 98H12Q2 98 2 88Z',
+  upper: [39, 42], lower: [55, 66], stick: [70, 42],
+};
+
+function drawControllerIcon(ctx, name, hand, x, y, size) {
+  const lit = partOf(name);
+  ctx.save();
+  ctx.translate(x + (hand ? 0 : size), y);
+  ctx.scale((hand ? 1 : -1) * size / 100, size / 100);
+  const fill = (color, path) => {
+    ctx.fillStyle = color;
+    ctx.fill(new Path2D(path));
+  };
+  const dot = (color, [cx, cy], radius) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  const dim = '#6e6e6e';
+  if (lit !== 'trigger') fill(dim, ICON.trigger);
+  if (lit !== 'grip') fill(dim, ICON.grip);
+  fill('#3a3a3a', ICON.body);
+  dot('#2a2a2a', ICON.stick, 9);
+  for (const part of ['upper', 'lower']) if (part !== lit) dot(dim, ICON[part], 7);
+  if (lit === 'trigger') fill('#ffffff', ICON.triggerLit);
+  else if (lit === 'grip') fill('#ffffff', ICON.gripLit);
+  else {
+    dot('#1a1a1a', ICON[lit], 21);
+    dot('#ffffff', ICON[lit], 18);
+    // The letter is on the real button too. It must not be mirrored.
+    ctx.translate(...ICON[lit]);
+    ctx.scale(hand ? 1 : -1, 1);
+    ctx.fillStyle = '#0d1826';
+    ctx.font = font(28, 800);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name, 0, 2);
+  }
+  ctx.restore();
+}
+
+// The large controller on the console, in metres from the middle of the board. Its buttons are
+// separate, so that they can light up and move.
+const FIGURE = {
+  size: 0.56,
+  disc: { x: 0, y: 0.02, radius: 0.15 },
+  stick: { x: 0.08, y: 0.045, radius: 0.036 },
+  upper: { x: -0.062, y: 0.055, radius: 0.044 },
+  lower: { x: -0.002, y: -0.055, radius: 0.044 },
+  trigger: { x: -0.01, y: 0.21, path: [[-0.085, -0.035], [-0.06, 0.04], [0.06, 0.04], [0.085, -0.035]] },
+  grip: { x: -0.078, y: -0.19, path: [[-0.04, 0.05], [0.03, 0.06], [0.045, -0.055], [-0.02, -0.055]] },
+};
+
+function createFigureTexture() {
+  return createTexture(512, 512, (ctx) => {
+    ctx.translate(256, 256);
+    ctx.scale(512 / FIGURE.size, -512 / FIGURE.size);
+    const circle = ({ x, y, radius }, color, extra = 0) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x, y, radius + extra, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#6b7484';
+    ctx.lineWidth = 0.11;
+    ctx.beginPath();
+    ctx.moveTo(0.02, -0.08);
+    ctx.lineTo(0.035, -0.24);
+    ctx.stroke();
+    circle(FIGURE.disc, '#6b7484');
+    circle(FIGURE.disc, '#4b5362', -0.012);
+    for (const part of ['upper', 'lower']) circle(FIGURE[part], '#23262f', 0.007);
+    circle(FIGURE.stick, '#23262f', 0.01);
+    circle(FIGURE.stick, '#6b7484');
+    circle(FIGURE.stick, '#4b5362', -0.01);
+  });
+}
+
+// A raised part of the large controller. Its front shows a cell of the picture of caps.
+function createPartShape(part, hand, cell) {
+  const { radius, path } = FIGURE[part];
+  const flip = hand ? 1 : -1;
+  const shape = new THREE.Shape();
+  if (radius) shape.absarc(0, 0, radius, 0, Math.PI * 2);
+  else {
+    // Rounded corners: the curves run from the middle of each edge to that of the next.
+    const points = path.map(([x, y]) => new THREE.Vector2(x * flip, y));
+    const between = (i) => points[i % 4].clone().lerp(points[(i + 1) % 4], 0.5);
+    shape.moveTo(between(3).x, between(3).y);
+    points.forEach((point, i) => {
+      const near = point.clone().lerp(between(i + 3), 0.45);
+      const far = point.clone().lerp(between(i), 0.45);
+      shape.lineTo(near.x, near.y);
+      shape.quadraticCurveTo(point.x, point.y, far.x, far.y);
+    });
+    shape.closePath();
+  }
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.04, bevelEnabled: false, curveSegments: 14 }).translate(0, 0, -0.02);
+  const { position, normal, uv } = geometry.attributes;
+  const across = (radius || 0.1) * 2;
+  for (let i = 0; i < uv.count; i++) {
+    const front = normal.getZ(i) > 0.5;
+    if (front) uv.setXY(i, (cell % 8 + 0.5 + position.getX(i) / across * 0.98) / 8, (1.5 + position.getY(i) / across * 0.98) / 2);
+    else uv.setXY(i, 0.99, 0.1);     // a grey corner, to make the sides stand out
+  }
+  return geometry;
+}
+
+// The pictures for the headset: the ones that fall, and the caps of the parts.
+let madeControllerPictures = null;
+function controllerPictures() {
+  if (madeControllerPictures) return madeControllerPictures;
+  const falling = createTexture(2048, 512, (ctx) => {
+    HAND_LANES.flat().forEach((name, cell) => drawControllerIcon(ctx, name, Math.floor(cell / LANES), cell * 256 + 6, 6, 244));
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 256, 256, 256);  // PLAIN_CELL
+  });
+  const caps = createTexture(1024, 256, (ctx) => {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 1024, 128);
+    ctx.fillStyle = '#777777';
+    ctx.fillRect(0, 128, 1024, 128);
+    ctx.fillStyle = '#0d1826';
+    ctx.font = font(84, 800);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    HAND_LANES.flat().forEach((name, cell) => {
+      if (name.length === 1) ctx.fillText(name, cell * 128 + 64, 70);
+    });
+  });
+  madeControllerPictures = { falling, caps, figure: createFigureTexture() };
+  return madeControllerPictures;
+}
+
 // ---------------------------------------------------------------- what the puzzles share
 
 // How a puzzle is started, played, failed and cleared. Each puzzle adds its own looks to this.
@@ -894,6 +1045,7 @@ const rhythmPuzzle = {
       } else {
         color.setScalar(live ? 0.75 : 0.16);
         if (aimed.includes(button) && live) color.setScalar(1.5);
+        if (button.tint) color.set(button.tint).multiplyScalar(live ? 0.4 + 0.9 * this.nearness(button, time) : 0.1);
       }
     };
     for (const button of this.buttons) {
@@ -918,6 +1070,7 @@ const shutdown = {
   buttons: [],                       // of both panels
   symbols: [],
   panels: [],
+  figures: [],                       // a controller on each board, for the headset
   lamps: null,
   drawn: '',
 
@@ -958,8 +1111,47 @@ const shutdown = {
     this.lamps = drawCopies(group, lampShape, new THREE.MeshBasicMaterial(), lamps);
     this.startButton = this.addButton(this.panels[1].board, START_CELL, 0, -0.15, 0.17);
     this.buttons = this.panels.flatMap((panel, panelIndex) => Array.from({ length: LANES }, (_, index) => (
-      Object.assign(this.addButton(panel.board, panelIndex * LANES + index, this.laneX(index), 0.1, 0.19), { panelIndex, index })
+      Object.assign(this.addButton(panel.board, panelIndex * LANES + index, this.laneX(index, panelIndex), 0.1, 0.19), { panelIndex, index })
     )));
+
+    // In the headset a large controller takes the place of the row of keys.
+    const { caps, figure } = controllerPictures();
+    this.figures = this.panels.map(({ board }, hand) => {
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(FIGURE.size, FIGURE.size),
+        new THREE.MeshBasicMaterial({ map: figure, transparent: true, side: THREE.DoubleSide }));
+      mesh.position.z = 0.002;
+      mesh.scale.x = hand ? 1 : -1;
+      mesh.visible = false;
+      board.add(mesh);
+      return mesh;
+    });
+    for (const button of this.buttons) {
+      const { panelIndex, index, mesh } = button;
+      const part = partOf(HAND_LANES[panelIndex][index]);
+      const { x, y } = FIGURE[part];
+      button.looks = [
+        { geometry: mesh.geometry, map: mesh.material.map, x: mesh.position.x, y: mesh.position.y, tint: null },
+        { geometry: createPartShape(part, panelIndex, panelIndex * LANES + index), map: caps, x: panelIndex ? x : -x, y, tint: PART_COLORS[part] },
+      ];
+    }
+  },
+
+  // Keys on a laptop, and a controller for each hand in the headset.
+  setPictures(inVr) {
+    if (this.inVr === inVr) return;
+    this.inVr = inVr;
+    for (const button of this.buttons) {
+      const { geometry, map, x, y, tint } = button.looks[inVr ? 1 : 0];
+      button.mesh.geometry = geometry;
+      button.mesh.material.map = map;
+      button.mesh.position.set(x, y, 0.025);
+      button.tint = tint;
+    }
+    for (const mesh of this.figures) mesh.visible = inVr;
+    // The start button makes room for the controller.
+    this.startButton.mesh.position.set(inVr ? -0.36 : 0, inVr ? 0 : -0.15, 0.025);
+    const falling = inVr ? controllerPictures().falling : lanePictures()[0].falling;
+    for (const symbols of this.symbols) symbols.material.uniforms.shapes.value = falling;
   },
 
   // ---- what this puzzle does its own way
@@ -1004,7 +1196,25 @@ const shutdown = {
     this.panels.forEach(({ screen }, i) => screen.draw((ctx, w, h) => this.drawScreen(ctx, w, h, i, counted)));
   },
 
-  laneX(index) { return (index - (LANES - 1) / 2) * LANE; },
+  // The lanes are in the order of the keys, or of the parts of the controller.
+  laneX(index, panel) {
+    let slot = index;
+    if (this.inVr) {
+      slot = PARTS.indexOf(partOf(HAND_LANES[panel][index]));
+      if (panel === 0) slot = LANES - 1 - slot;
+    }
+    return (slot - (LANES - 1) / 2) * LANE;
+  },
+  laneColor(index, panel) { return this.inVr ? PART_COLORS[partOf(HAND_LANES[panel][index])] : LANE_COLORS[index]; },
+  get symbolSize() { return this.inVr ? FALL.controllerSize : FALL.size; },
+
+  // From 0 to 1 over the beat before a button has to be pressed, if it is the next one.
+  nearness({ panelIndex, index }, time) {
+    if (!this.judge || !['count', 'play'].includes(this.state)) return 0;
+    const note = this.judge.notes[this.judge.next];
+    if (!note || note.panel !== panelIndex || note.button !== index) return 0;
+    return THREE.MathUtils.clamp(1 - (this.playFrom + note.beat - pulse.beatAt(time)), 0, 1);
+  },
 
   drawFalling(mesh, panel, beat) {
     const { screenY, screenHeight } = CONSOLE;
@@ -1024,28 +1234,30 @@ const shutdown = {
 
     if (this.judge && ['count', 'play', 'missed'].includes(this.state)) {
       const { notes, next, holding } = this.judge;
-      notes.forEach((note, i) => {
-        if (note.panel !== panel || (i < next && note !== holding)) return;
+      // From the last to the next, which ends up on top where they overlap.
+      for (let i = notes.length - 1; i >= 0; i--) {
+        const note = notes[i];
+        if (note.panel !== panel || (i < next && note !== holding)) continue;
         // A symbol that is being held stays on the line while its bar runs out.
         const y = Math.max(line + (this.playFrom + note.beat - beat) * perBeat, note === holding ? line : -Infinity);
-        if (y > top || y < line - FALL.line) return;
-        const x = this.laneX(note.button);
+        if (y > top || y < line - FALL.line) continue;
+        const x = this.laneX(note.button, panel);
         const wrong = this.state === 'missed' && i === next;
         if (note.length) {
           const end = Math.min(top, line + (this.playFrom + note.beat + note.length - beat) * perBeat);
-          color.set(wrong ? COLORS.red : LANE_COLORS[note.button]).multiplyScalar(0.45);
+          color.set(wrong ? COLORS.red : this.laneColor(note.button, panel)).multiplyScalar(0.45);
           if (end > y) add(PLAIN_CELL, x, (y + end) / 2, FALL.size * 0.4, end - y);
         }
-        color.set(wrong ? COLORS.red : LANE_COLORS[note.button]);
-        add(panel * LANES + note.button, x, y, FALL.size, FALL.size);
-      });
+        color.set(wrong ? COLORS.red : this.laneColor(note.button, panel));
+        add(panel * LANES + note.button, x, y, this.symbolSize, this.symbolSize);
+      }
     }
     // A press in time makes the symbol on the line swell and fade.
     for (const button of this.buttons) {
       if (button.panelIndex !== panel || !button.hit) continue;
       color.set(COLORS.green).multiplyScalar(button.hit);
-      const size = FALL.size * (1.7 - 0.6 * button.hit);
-      add(panel * LANES + button.index, this.laneX(button.index), line, size, size);
+      const size = this.symbolSize * (1.7 - 0.6 * button.hit);
+      add(panel * LANES + button.index, this.laneX(button.index, panel), line, size, size);
     }
     mesh.count = count;
     mesh.instanceMatrix.needsUpdate = true;
@@ -1087,19 +1299,21 @@ const shutdown = {
 
     // A lane for each button, and the line with the outlines that the symbols have to reach.
     const line = height - FALL.line * pixels;
-    const size = FALL.size * pixels;
+    const size = this.symbolSize * pixels;
     for (let i = 0; i < LANES; i++) {
-      const x = width / 2 + this.laneX(i) * pixels;
+      const x = width / 2 + this.laneX(i, panel) * pixels;
       ctx.fillStyle = '#142234';
       ctx.fillRect(x - LANE * pixels * 0.46, FALL.header * pixels, LANE * pixels * 0.92, height);
     }
     ctx.fillStyle = '#24364c';
-    ctx.fillRect(0, line - size * 0.72, width, size * 1.44);
-    const { image } = lanePictures()[this.inVr ? 1 : 0].falling;
+    const band = FALL.size * pixels * 1.44;
+    ctx.fillRect(0, line - band / 2, width, band);
+    const { image } = this.inVr ? controllerPictures().falling : lanePictures()[0].falling;
+    const cell = image.width / 8;
     ctx.globalAlpha = 0.3;
     for (let i = 0; i < LANES; i++) {
-      const x = width / 2 + this.laneX(i) * pixels - size / 2;
-      ctx.drawImage(image, (panel * LANES + i) * 128, 0, 128, 128, x, line - size / 2, size, size);
+      const x = width / 2 + this.laneX(i, panel) * pixels - size / 2;
+      ctx.drawImage(image, (panel * LANES + i) * cell, 0, cell, cell, x, line - size / 2, size, size);
     }
     ctx.globalAlpha = 1;
   },
