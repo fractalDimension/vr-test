@@ -94,32 +94,42 @@ test('winding channels join their ends, avoid what is in the way and never touch
 
 // The same as in LEVELS, which cannot be loaded without a browser.
 const SHUTDOWN = {
-  easy: { buttons: 4, hits: 4, stages: [{ pieces: ['tap', 'rest'] }, { pieces: ['tap', 'rest'], hidden: true }] },
-  medium: { buttons: 4, hits: 6, stages: [{ pieces: ['tap', 'rest', 'double'], hidden: true }, { pieces: ['tap', 'double'], changes: 1 }] },
-  hard: { buttons: 5, hits: 8, stages: [{ pieces: ['tap', 'rest', 'double', 'hold'] }, { pieces: ['tap', 'double', 'hold'], changes: 2 }] },
+  easy: { stages: [{ pieces: ['tap', 'rest'], hits: 6, panel: 1 }, { pieces: ['tap', 'rest'], hits: 9, panel: 0 }] },
+  medium: {
+    stages: [
+      { pieces: ['tap', 'rest'], hits: 8 }, { pieces: ['tap', 'rest', 'double'], hits: 12 },
+      { pieces: ['tap', 'rest', 'double'], hits: 14, changes: 2 },
+    ],
+  },
+  hard: {
+    stages: [
+      { pieces: ['tap', 'rest', 'double'], hits: 10 }, { pieces: ['tap', 'rest', 'double', 'hold'], hits: 14 },
+      { pieces: ['tap', 'rest', 'double', 'hold'], hits: 18, changes: 4 },
+    ],
+  },
 };
 
 for (const [level, settings] of Object.entries(SHUTDOWN)) {
   test(`${level} shutdown sequences have the right pieces and can be played`, () => {
     for (let seed = 1; seed <= 300; seed++) {
-      createShutdownPuzzle(settings, createRandom(seed)).forEach(({ notes, beats, split }, i) => {
-        const { pieces, changes = 0 } = settings.stages[i];
-        assert.strictEqual(notes.length, settings.hits);
+      createShutdownPuzzle(settings, createRandom(seed)).forEach(({ notes, panels }, i) => {
+        const { pieces, hits, panel = 1, changes = 0 } = settings.stages[i];
+        assert.strictEqual(notes.length, hits);
         assert.strictEqual(notes[0].beat, 0);
-        assert.ok(beats <= 16, `seed ${seed} is too long for the screen`);
         assert.strictEqual(notes.some((note) => note.length > 0), pieces.includes('hold'));
         assert.strictEqual(notes.some((note) => note.beat % 1), pieces.includes('double'));
-        assert.strictEqual(split, changes > 0);
+        assert.deepStrictEqual(panels, changes ? [0, 1] : [panel]);
+        assert.ok(notes.every((note) => panels.includes(note.panel)));
         let changed = 0;
         for (let k = 1; k < notes.length; k++) {
           const [before, note] = [notes[k - 1], notes[k]];
           const gap = note.beat - before.beat - before.length;
-          assert.ok(note.button >= 0 && note.button < settings.buttons);
+          assert.ok(note.button >= 0 && note.button < 4);
           assert.ok(gap >= 0.5 && gap <= 2, `seed ${seed} has a gap of ${gap}`);
           if (note.beat % 1 === 0 && before.beat % 1 === 0) assert.ok(gap >= 1);
           if (note.panel !== before.panel) {
             changed++;
-            assert.ok(gap >= 1.5, `seed ${seed} leaves no time to turn`);
+            assert.ok(gap >= 1.5, `seed ${seed} leaves no time to look across`);
           }
         }
         assert.strictEqual(changed, changes);
@@ -132,7 +142,7 @@ for (const [level, settings] of Object.entries(SHUTDOWN)) {
           assert.strictEqual(judge.press(note.panel, note.button, time), 'hit', `seed ${seed}`);
           if (note.length) judge.release(time + note.length * 0.5);
         });
-        judge.tick(beats * 0.5);
+        judge.tick((notes[notes.length - 1].beat + 1) * 0.5);
         assert.ok(judge.done);
       });
     }

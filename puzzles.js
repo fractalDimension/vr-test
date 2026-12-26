@@ -386,25 +386,26 @@ function createScannerPuzzle({ boxes, chunks, sharedViews }, random) {
 
 // ---- rhythm
 
-// The shutdown puzzle: button sequences to play back in time, one for each stage.
+// The shutdown puzzle: button sequences to play in time, one for each stage.
 //
 // A sequence is built from small pieces: a tap (one press, one beat), a rest (a beat of nothing),
 // a double (two quick presses in one beat) and a hold (kept down for a beat, then a beat to let go).
 // Each note has the beat it starts on, its panel (0 or 1), its button and how many beats it is held.
-function createShutdownStage({ pieces, hidden = false, changes = 0 }, { buttons, hits }, random) {
-  // Every special piece appears at least once, and taps make up the number of presses.
-  const list = pieces.filter((piece) => piece !== 'tap' && piece !== 'rest');
+function createShutdownStage({ pieces, hits, panel: only = 1, changes = 0 }, buttons, random) {
+  // One of each special piece for every six presses, and taps make up the rest.
+  const special = pieces.filter((piece) => piece !== 'tap' && piece !== 'rest');
+  const list = Array.from({ length: Math.max(1, Math.floor(hits / 6)) }, () => special).flat();
   const count = () => list.reduce((sum, piece) => sum + (piece === 'double' ? 2 : 1), 0);
   const rests = pieces.includes('rest') ? Math.floor(hits / 4) : 0;
   while (count() < hits) list.push('tap');
   const order = shuffle(list, random);
-  // Rests go between pieces, never two together. Changing panel gets a beat to turn in.
+  // Rests go between pieces, never two together. Changing panel gets a beat to look across.
   const gaps = shuffle(order.slice(1).map((_, i) => i + 1), random).slice(0, rests);
   const turns = Array.from({ length: changes }, (_, i) => Math.round(((i + 1) * order.length) / (changes + 1)));
 
   const notes = [];
   let beat = 0;
-  let panel = changes ? Math.floor(random() * 2) : 0;
+  let panel = changes ? Math.floor(random() * 2) : only;
   let button = -1;
   order.forEach((piece, i) => {
     if (turns.includes(i)) panel = 1 - panel;
@@ -415,11 +416,11 @@ function createShutdownStage({ pieces, hidden = false, changes = 0 }, { buttons,
     if (piece === 'double') notes.push({ beat: beat + 0.5, panel, button, length: 0 });
     beat += piece === 'hold' ? 2 : 1;
   });
-  return { notes, beats: beat, hidden, split: changes > 0 };
+  return { notes, panels: changes ? [0, 1] : [only] };
 }
 
-function createShutdownPuzzle(settings, random) {
-  return settings.stages.map((stage) => createShutdownStage(stage, settings, random));
+function createShutdownPuzzle({ stages }, random, buttons = 4) {
+  return stages.map((stage) => createShutdownStage(stage, buttons, random));
 }
 
 // Follows one attempt at a sequence. Times are in seconds from its first beat, and window is how

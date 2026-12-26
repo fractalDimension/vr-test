@@ -1,47 +1,66 @@
 'use strict';
-/* global THREE, game, WALL, DOOR, BUTTON_REACH, COLORS, scene, raycaster, audio, laptopHolder, createDoor, setDoor,
+/* global THREE, game, WALL, DOOR, BUTTON_REACH, COLORS, scene, raycaster, renderer, keys, audio, createDoor, setDoor,
    updateDoor, findDoorButton, headPosition, drawBoxes, addPanel, createTexture, createRandom, font, playTones,
    createShutdownPuzzle, createJudge */
 
-// The engine room: a circular walkway, called the Ring, around a tall reactor that hides what is
-// on the other side. Its puzzles all follow one beat. Loaded before game.js, which calls
+// The engine room: a circular walkway, called the Ring, around a floating crystal that powers the
+// station. The consoles stand around the crystal. Its puzzles all follow one beat. Loaded before game.js, which calls
 // engineRoom.build() once everything used here exists.
 
 const RING = {
   sides: 16,                         // the outer wall is made of flat panels
   radius: 5.2,                       // from the middle to the front of each panel
-  core: 1.85,                        // radius of the glowing reactor
-  rail: 2.4,                         // and of the railing around it
+  rail: 2.25,                        // from the middle to the railing around the crystal
+  keepOut: 2.75,                     // how close to the middle you can walk
   height: 3.7,
 };
 const RING_STEP = (Math.PI * 2) / RING.sides;
 // It lines up with the cargo bay's door, DOOR, which is defined later.
-// Side 0 is the way in, and the numbers go clockwise from there. Side 8 is behind the reactor.
+// Side 0 is the way in, and the numbers go clockwise from there. Side 8 is straight across.
 const RING_CENTER = { x: 2.4, z: -6.005 - RING.radius };
 const ENTRY_SIDE = 0;
 const EXIT_SIDE = RING.sides / 2;
-const SHUTDOWN_SIDES = [9, 10];      // out of sight from the way in
+
+// The consoles face outwards. The shutdown pair is on the far side, so that it hides from the way in.
+const CONSOLE = {
+  distance: 2.5,                     // from the middle of the room to the front of a console
+  width: 1.2, depth: 0.5,
+  boardHeight: 0.95,                 // the middle of the buttons
+  screenWidth: 1.06, screenHeight: 0.64, screenY: 1.54, screenZ: -0.3,
+};
+const SHUTDOWN_ANGLES = [Math.PI + 0.272, Math.PI - 0.272]; // the left console, then the right one
+
+// Where the next puzzles will rise out of the floor, each once the one before it is finished.
+const HATCH_SIDES = [3, 13];
 const EXIT_BUTTON_OUT = 0.4;         // how far its button stands out from the wall
 const PUZZLE_REACH = 3;              // walk further away than this and the puzzle waits for you
 
-// The alcoves of the two panels. shift moves them towards each other, so both are easy to see at once.
-const CONSOLE = { width: 1.2, height: 2.3, depth: 0.5, shift: 0.34, screenWidth: 1.06, screenHeight: 0.46 };
-const SLOTS_PER_ROW = 8;             // beats in one row of the screen
+// The crystal and what surrounds it. Its glow is its own colour, not a light.
+const CRYSTAL = {
+  y: 1.95,                           // the middle of the crystal and of its force field
+  field: { radius: 1.3, height: 1.48, detail: 4, line: 0.013 },
+  tendrils: 3,                       // for each stage; they are cut off as stages are finished
+};
+const LANE = 0.21;                   // between the middles of two buttons, and of the symbols that fall towards them
+const FALL = {
+  beats: 2.5,                        // how long a symbol is in view before it has to be pressed
+  size: 0.094,
+  line: 0.09, header: 0.09,          // from the bottom of the screen to the line, and from the top to where they appear
+  most: 48,                          // drawn at once on one screen
+};
 const LOOK_AHEAD = 0.25;             // seconds of sound planned in advance, so a slow frame cannot delay a beat
 const LONGEST_LAG = 0.15;            // seconds of delay that the game makes up for
 
-// Drawn on a 100 by 100 square.
-const ENGINE_SYMBOLS = [
-  'M60 4L18 57H45L36 96L82 40H54Z',                                                   // bolt
-  'M50 5C62 28 81 44 81 64A31 31 0 0 1 19 64C19 44 38 28 50 5Z',                      // drop
-  'M50 6L88 28V72L50 94L12 72V28Z M50 33A17 17 0 1 0 50 67A17 17 0 1 0 50 33Z',       // nut
-  'M50 5L62 37L96 39L69 60L79 94L50 74L21 94L31 60L4 39L38 37Z',                      // star
-  'M64 6A46 46 0 1 0 94 68A38 38 0 0 1 64 6Z',                                        // moon
-];
-const PLAY_SYMBOL = 'M26 10L88 50L26 90Z';
-const EYE_SYMBOL = 'M4 50Q50 2 96 50Q50 98 4 50Z M50 32A18 18 0 1 0 50 68A18 18 0 1 0 50 32Z';
-const HAND_SYMBOL = 'M38 14A9 9 0 0 1 56 14V44L80 51Q88 54 87 63L81 96H44L20 66Q17 57 27 57L38 65Z';
-const SYMBOL_TONES = [262, 330, 392, 523, 659];
+// What each lane is played with: the left console with the left hand, and the right with the right.
+const LANES = 4;
+const KEY_LANES = [['KeyA', 'KeyS', 'KeyD', 'KeyF'], ['KeyH', 'KeyJ', 'KeyK', 'KeyL']];
+const HAND_LANES = [['grip', 'trigger', 'X', 'Y'], ['A', 'B', 'trigger', 'grip']];
+const LANE_COLORS = ['#6fe3ff', '#ffd166', '#ff8fc7', '#b79bff'];
+const PLAY_SYMBOL = 'M26 10L88 50L26 90Z';                                            // on a 100 by 100 square
+// The pictures of the lanes share one image of 8 by 2 cells: the lanes, then a plain square and the start symbol.
+const PLAIN_CELL = LANES * 2;
+const START_CELL = PLAIN_CELL + 1;
+const LANE_TONES = [262, 330, 392, 523];
 
 const sideAngle = (side) => side * RING_STEP;
 
@@ -52,8 +71,11 @@ function sideMatrix(side) {
     .setPosition(-Math.sin(angle) * RING.radius, 0, Math.cos(angle) * RING.radius);
 }
 
-// Where the middle of a shutdown panel is along its side: the first to the right, the second to the left.
-const consoleShift = (index) => (index ? -1 : 1) * CONSOLE.shift;
+// The place of a console, facing outwards: x runs to the right of someone in front of it, and z towards them.
+function consoleMatrix(angle) {
+  return new THREE.Matrix4().makeRotationY(-angle)
+    .setPosition(-Math.sin(angle) * CONSOLE.distance, 0, Math.cos(angle) * CONSOLE.distance);
+}
 
 function drawSymbol(ctx, path, x, y, size, color) {
   ctx.save();
@@ -64,9 +86,69 @@ function drawSymbol(ctx, path, x, y, size, color) {
   ctx.restore();
 }
 
+// The picture of a lane, in white and dark, to be tinted.
+function drawLaneSymbol(ctx, name, hand, x, y, size) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(size / 100, size / 100);
+  ctx.fillStyle = '#ffffff';
+  // A round button, trigger or grip on the controller, or a square key.
+  const side = hand ? 'R' : 'L';
+  let label = name.slice(-1);
+  if (name === 'trigger') {
+    // Shaped like the trigger from the front: wide at the top and narrower where the finger pulls.
+    label = `${side}T`;
+    ctx.fill(new Path2D('M4 34Q4 4 34 4H66Q96 4 96 34L84 82Q80 96 66 96H34Q20 96 16 82Z'));
+  } else if (name === 'grip') {
+    // A long bar.
+    label = `${side}G`;
+    ctx.fill(new Path2D('M20 20H80Q99 20 99 50Q99 80 80 80H20Q1 80 1 50Q1 20 20 20Z'));
+  } else {
+    ctx.beginPath();
+    if (name.length === 1) ctx.arc(50, 50, 46, 0, Math.PI * 2);
+    else ctx.rect(6, 6, 88, 88);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#0d1826';
+  ctx.font = font(label.length > 1 ? 46 : 66, 800);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 50, name === 'trigger' ? 50 : 54);
+  ctx.restore();
+}
+
+// All of them in one image, with a tile behind each for the buttons on the console.
+function createLaneTexture(lanes, tiles) {
+  return createTexture(1024, 256, (ctx) => {
+    if (tiles) {
+      ctx.fillStyle = '#4b5a6c';
+      ctx.fillRect(0, 0, 1024, 256);
+    }
+    const at = (cell) => [(cell % 8) * 128, Math.floor(cell / 8) * 128];
+    const addTile = (cell) => {
+      const [x, y] = at(cell);
+      ctx.strokeStyle = '#8fa3b8';
+      ctx.lineWidth = 6;
+      if (tiles) ctx.strokeRect(x + 5, y + 5, 118, 118);
+    };
+    const inset = tiles ? 24 : 5;
+    lanes.flat().forEach((name, cell) => {
+      const [x, y] = at(cell);
+      addTile(cell);
+      drawLaneSymbol(ctx, name, Math.floor(cell / LANES), x + inset, y + inset, 128 - inset * 2);
+    });
+    addTile(START_CELL);
+    drawSymbol(ctx, PLAY_SYMBOL, at(START_CELL)[0] + 26, at(START_CELL)[1] + 26, 76, '#ffffff');
+    if (!tiles) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(...at(PLAIN_CELL), 128, 128);
+    }
+  });
+}
+
 // ---------------------------------------------------------------- the room
 
-// Walls, floor and ceiling in one piece, with the glow of the reactor painted into the corners'
+// Walls, floor and ceiling in one piece, with the glow of the crystal painted into the corners'
 // colours, so that it costs nothing to light.
 function createRingShell(openings) {
   const positions = [];
@@ -100,9 +182,8 @@ function createRingShell(openings) {
     const opening = openings[side];
     if (opening) {
       const { width, height, depth } = opening;
-      const shift = opening.shift || 0;
-      const x1 = shift - width / 2;
-      const x2 = shift + width / 2;
+      const x1 = -width / 2;
+      const x2 = width / 2;
       addWall(-half, x1, 0, RING.height);
       addWall(x2, half, 0, RING.height);
       addWall(x1, x2, height, RING.height);
@@ -116,8 +197,8 @@ function createRingShell(openings) {
     } else {
       addWall(-half, half, 0, RING.height);
     }
-    // Floor and ceiling, in two steps from the wall to the reactor.
-    const steps = [[RING.radius, 0x6b6a78, 0x6a6672], [3.6, 0x8d6d62, 0x7d6460], [RING.core - 0.1, 0xe0935c, 0xc07a55]];
+    // Floor and ceiling, in two steps from the wall to the crystal.
+    const steps = [[RING.radius, 0x6b6a78, 0x6a6672], [3.6, 0x736880, 0x6c6480], [1.2, 0x9474bd, 0x8a6ab8]];
     for (let i = 0; i < 2; i++) {
       const [[outer, floorOuter, topOuter], [inner, floorInner, topInner]] = [steps[i], steps[i + 1]];
       const [a, b] = [outer, inner].map((radius) => radius * Math.tan(RING_STEP / 2));
@@ -176,7 +257,6 @@ function buildRing(group) {
     [ENTRY_SIDE]: { width: DOOR.width, height: DOOR.height },
     [EXIT_SIDE]: { width: DOOR.width, height: DOOR.height, depth: WALL },
   };
-  SHUTDOWN_SIDES.forEach((side, i) => { openings[side] = { ...CONSOLE, shift: consoleShift(i) }; });
   const shell = createRingShell(openings);
   group.add(shell);
 
@@ -201,23 +281,40 @@ function buildRing(group) {
   for (const at of [-1, 1]) add(EXIT_SIDE, pale, at * (DOOR.width / 2 + 0.09), DOOR.height / 2, 0.05, 0.18, DOOR.height, 0.1);
   add(EXIT_SIDE, pale, 0, DOOR.height + 0.09, 0.05, DOOR.width + 0.36, 0.18, 0.1);
   add(ENTRY_SIDE, trim, 0, 0.005, 0, DOOR.width, 0.03, 0.2);
-  // A cage around the reactor, and posts for the railing.
-  for (let side = 0; side < RING.sides; side += 2) {
-    add(side, 0x40383d, 0, RING.height / 2, RING.radius - RING.core - 0.1, 0.16, RING.height, 0.12);
-    add(side, 0x8d7f7c, 0, 0.5, RING.radius - RING.rail, 0.05, 1, 0.05);
+  // A railing around the crystal, left open where consoles stand or will rise from the floor.
+  const open = [EXIT_SIDE, ...HATCH_SIDES].flatMap((side) => [side - 1, side, side + 1]);
+  const railHalf = RING.rail * Math.tan(RING_STEP / 2);
+  for (let side = 0; side < RING.sides; side++) {
+    if (open.includes(side)) continue;
+    const z = RING.radius - RING.rail;
+    add(side, 0xb3a49e, 0, 1, z, railHalf * 2 + 0.02, 0.05, 0.05);
+    add(side, 0x8d7f7c, 0, 0.55, z, railHalf * 2, 0.035, 0.035);
+    add(side, 0x8d7f7c, -railHalf, 0.5, z, 0.05, 1, 0.05);
+    if (open.includes((side + 1) % RING.sides)) add(side, 0x8d7f7c, railHalf, 0.5, z, 0.05, 1, 0.05);
+  }
+  // Shut hatches in the floor, in two halves.
+  for (const side of HATCH_SIDES) {
+    const z = RING.radius - CONSOLE.distance + 0.27;
+    add(side, 0x2c2a33, 0, 0.004, z, 2.3, 0.008, 0.76);
+    for (const at of [-0.555, 0.555]) add(side, 0x7a6f80, at, 0.01, z, 1.08, 0.02, 0.66);
   }
   // The exit's button stands on a post, clear of the corner.
   add(EXIT_SIDE, 0x4a4247, -DOOR.width / 2 - 0.4, 0.77, EXIT_BUTTON_OUT - 0.1, 0.3, 1.54, 0.2);
   drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
 
-  // Rails and pipes: rings with as many corners as the room. The pipes run above the doors.
+  // Pipes: rings with as many corners as the room, running above the doors.
+  const metal = new THREE.MeshLambertMaterial();
   const ring = new THREE.TorusGeometry(1, 0.016, 6, RING.sides).rotateX(Math.PI / 2).rotateY(RING_STEP / 2);
   const wide = (RING.radius - 0.14) / Math.cos(RING_STEP / 2);
-  drawCopies(group, ring, new THREE.MeshLambertMaterial(), [
-    { color: 0xb3a49e, matrix: placed(0, 1, 0, RING.rail, RING.rail, RING.rail) },
-    { color: 0x8d7f7c, matrix: placed(0, 0.55, 0, RING.rail, RING.rail, RING.rail) },
+  drawCopies(group, ring, metal, [
     { color: 0xb87347, matrix: placed(0, 2.98, 0, wide, wide, wide) },
     { color: 0x7e8894, matrix: placed(0, 3.2, 0, wide, wide * 0.8, wide) },
+  ]);
+  // The base under the crystal, and the ring on the ceiling that the energy comes from.
+  drawCopies(group, new THREE.CylinderGeometry(1, 1.12, 1, RING.sides * 2), metal, [
+    { color: 0x4d4348, matrix: placed(0, 0.13, 0, 1.4, 0.26, 1.4) },
+    { color: 0x6d6070, matrix: placed(0, 0.3, 0, 0.9, 0.1, 0.9) },
+    { color: 0x4d4348, matrix: placed(0, RING.height - 0.1, 0, 1.25, 0.2, 1.25) },
   ]);
 
   // Strips of light above the skirting, which blink on the beat all around the room.
@@ -227,6 +324,238 @@ function buildRing(group) {
   }
   const glow = drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), strips);
   return { shell, glow };
+}
+
+// ---------------------------------------------------------------- the crystal
+
+// A long six-sided crystal with splinters floating around it, as flat faces without an index.
+function createCrystalShape() {
+  const random = createRandom(9);
+  const positions = [];
+  const addGem = (rings, sides, middle) => {
+    // Each ring is a height and a radius. Corners are pushed about a little, for a rough cut.
+    const corners = rings.map(([y, radius]) => Array.from({ length: sides }, (_, i) => {
+      const angle = (i / sides) * Math.PI * 2;
+      const size = radius * (0.88 + random() * 0.24);
+      return [middle[0] + Math.sin(angle) * size, middle[1] + y, middle[2] + Math.cos(angle) * size];
+    }));
+    for (let k = 1; k < rings.length; k++) {
+      for (let i = 0; i < sides; i++) {
+        const j = (i + 1) % sides;
+        const [a, b, c, d] = [corners[k - 1][i], corners[k - 1][j], corners[k][j], corners[k][i]];
+        if (rings[k - 1][1]) positions.push(...a, ...b, ...c);
+        if (rings[k][1]) positions.push(...a, ...c, ...d);
+      }
+    }
+  };
+  addGem([[-1.05, 0], [-0.5, 0.34], [0.4, 0.44], [1.05, 0]], 6, [0, 0, 0]);
+  for (let i = 0; i < 6; i++) {
+    const angle = (i / 6) * Math.PI * 2 + random() * 0.5;
+    const size = 0.09 + random() * 0.08;
+    const distance = 0.68 + random() * 0.14;
+    addGem([[-size * 1.8, 0], [0, size * 0.7], [size * 1.8, 0]], 4,
+      [Math.sin(angle) * distance, (random() - 0.5) * 1.1, Math.cos(angle) * distance]);
+  }
+  const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+// A net of thin six-sided meshes on a ball. Only the lines exist, so the gaps cost nothing to
+// draw, even when the force field fills the view.
+function createFieldShape({ detail, line }) {
+  const ball = new THREE.IcosahedronGeometry(1, detail).attributes.position;
+  const corner = (i) => new THREE.Vector3().fromBufferAttribute(ball, i);
+  const key = (v) => v.toArray().map((value) => Math.round(value * 1e4)).join();
+  // Joining the middles of neighbouring triangles gives the six-sided pattern.
+  const middles = new Map();
+  const positions = [];
+  for (let i = 0; i < ball.count; i += 3) {
+    const triangle = [corner(i), corner(i + 1), corner(i + 2)];
+    const middle = triangle[0].clone().add(triangle[1]).add(triangle[2]).normalize();
+    for (let k = 0; k < 3; k++) {
+      const edge = [key(triangle[k]), key(triangle[(k + 1) % 3])].sort().join('|');
+      const other = middles.get(edge);
+      if (!other) {
+        middles.set(edge, middle);
+        continue;
+      }
+      const side = new THREE.Vector3().subVectors(middle, other).cross(middle).setLength(line / 2);
+      const [a, b] = [other.clone().add(side), other.clone().sub(side)];
+      const [c, d] = [middle.clone().sub(side), middle.clone().add(side)];
+      for (const point of [a, b, c, a, c, d]) positions.push(point.x, point.y, point.z);
+    }
+  }
+  return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+}
+
+// Ribbons from the ceiling to the crystal. The graphics chip bends them, and turns them to face you.
+function createTendrilShape(count) {
+  const random = createRandom(21);
+  const steps = 22;
+  const data = { position: [], from: [], to: [], style: [] };
+  for (let i = 0; i < count; i++) {
+    const angle = ((i + random() * 0.5) / count) * Math.PI * 2;
+    const inner = angle + 0.5 + random() * 0.7;
+    const from = [Math.sin(angle) * 1.05, RING.height - 0.2 - CRYSTAL.y, Math.cos(angle) * 1.05];
+    const to = [Math.sin(inner) * 0.3, 0.1 + random() * 0.6, Math.cos(inner) * 0.3];
+    // A thick strand and a thin one that wanders more.
+    for (const [width, wander] of [[0.013, 0.09], [0.006, 0.2]]) {
+      const seed = random() * 50;
+      for (let k = 0; k < steps; k++) {
+        for (const [along, side] of [[k, -1], [k, 1], [k + 1, 1], [k, -1], [k + 1, 1], [k + 1, -1]]) {
+          data.position.push(along / steps, side * width, i);
+          data.from.push(...from);
+          data.to.push(...to);
+          data.style.push(seed, wander);
+        }
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  for (const [name, values] of Object.entries(data)) {
+    geometry.setAttribute(name, new THREE.Float32BufferAttribute(values, name === 'style' ? 2 : 3));
+  }
+  // The positions are not places, so say where it is, to skip it when it is out of view.
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.8, 0), 1.6);
+  return geometry;
+}
+
+const MOST_TENDRILS = 12;
+
+function createCrystal(group) {
+  const uniforms = {
+    time: { value: 0 },
+    beat: { value: 0 },              // 1 on the beat, fading to 0
+    power: { value: 1 },             // of the whole crystal
+    stagePower: { value: new Array(MOST_TENDRILS).fill(1) }, // of each stage's tendrils
+    stages: { value: 1 },
+  };
+  const glowing = { uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide };
+
+  const gem = new THREE.Mesh(createCrystalShape(), new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `
+      varying float vShade;
+      varying float vHeight;
+      void main() {
+        // The light depends on where you look from, so the faces flash as it turns.
+        vec3 seen = normalize(normalMatrix * normal);
+        vShade = 0.25 + 0.35 * max(0.0, dot(seen, normalize(vec3(-0.5, 0.7, 0.5)))) + 0.75 * pow(max(0.0, dot(seen, normalize(vec3(0.45, 0.25, 0.85)))), 5.0);
+        vHeight = position.y;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float beat;
+      uniform float power;
+      varying float vShade;
+      varying float vHeight;
+      void main() {
+        vec3 dark = vec3(0.035, 0.03, 0.06) + vec3(0.1, 0.1, 0.14) * vShade;
+        vec3 lit = mix(vec3(0.16, 0.02, 0.5), vec3(0.9, 0.42, 1.0), vShade * vShade) * (0.3 + vShade) * (0.8 + 0.45 * beat);
+        lit += vec3(0.16, 0.05, 0.24) * smoothstep(0.7, 0.0, abs(vHeight)) * beat;
+        gl_FragColor = vec4(mix(dark, lit, power), 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }));
+
+  const { field } = CRYSTAL;
+  const shield = new THREE.Mesh(createFieldShape(field), new THREE.ShaderMaterial({
+    ...glowing,
+    vertexShader: `
+      uniform float time;
+      uniform float beat;
+      uniform float power;
+      varying vec3 vColor;
+      void main() {
+        vec4 seen = modelViewMatrix * vec4(position, 1.0);
+        // Brighter around the outline, and in rings that run down from the top on the beat.
+        float facing = abs(dot(normalize(normalMatrix * position), normalize(seen.xyz)));
+        float edge = pow(1.0 - facing, 2.0);
+        float ring = pow(0.5 + 0.5 * sin(position.y * 7.0 + time * 2.4), 6.0);
+        float flicker = 0.85 + 0.15 * sin(time * 9.0 + position.x * 31.0 + position.z * 17.0);
+        vColor = vec3(0.3, 0.45, 1.0) * (0.1 + 0.55 * edge + 0.35 * ring + 0.12 * beat) * flicker * power;
+        gl_Position = projectionMatrix * seen;
+      }`,
+    fragmentShader: `
+      varying vec3 vColor;
+      void main() {
+        gl_FragColor = vec4(vColor, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }));
+  shield.scale.set(field.radius, field.height, field.radius);
+
+  const tendrils = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.ShaderMaterial({
+    ...glowing,
+    vertexShader: `
+      attribute vec3 from;
+      attribute vec3 to;
+      attribute vec2 style;          // a random number, and how far it wanders
+      uniform float time;
+      uniform float beat;
+      uniform float stages;
+      uniform float stagePower[${MOST_TENDRILS}];
+      varying float vBright;
+      vec3 path(float t) {
+        // Straight down from the ceiling, then in towards the crystal.
+        vec3 bend = vec3(from.x * 1.15, mix(from.y, to.y, 0.6), from.z * 1.15);
+        vec3 place = mix(mix(from, bend, t), mix(bend, to, t), t);
+        float a = style.x + time * 2.2;
+        vec3 wave = vec3(
+          sin(t * 9.0 + a) + 0.6 * sin(t * 23.0 - a * 2.7),
+          0.5 * sin(t * 13.0 + a * 1.7),
+          sin(t * 11.0 - a * 1.3) + 0.6 * sin(t * 19.0 + a * 3.1));
+        return place + wave * style.y * sin(t * 3.14159);
+      }
+      void main() {
+        float t = position.x;
+        float power = stagePower[int(mod(position.z, stages) + 0.5)];
+        vec4 seen = modelViewMatrix * vec4(path(t), 1.0);
+        vec3 ahead = (modelViewMatrix * vec4(path(t + 0.02), 1.0)).xyz - seen.xyz;
+        vec3 side = normalize(cross(ahead, seen.xyz));
+        float surge = pow(0.5 + 0.5 * sin(t * 12.0 - time * 9.0 + style.x), 4.0);
+        seen.xyz += side * position.y * (0.6 + 0.6 * surge + 0.7 * beat) * power;
+        vBright = (0.45 + 0.6 * surge + 0.5 * beat) * power;
+        gl_Position = projectionMatrix * seen;
+      }`,
+    fragmentShader: `
+      varying float vBright;
+      void main() {
+        gl_FragColor = vec4(vec3(0.75, 0.5, 1.0) * vBright, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }));
+
+  const middle = new THREE.Group();
+  middle.position.y = CRYSTAL.y;
+  middle.add(gem, shield, tendrils);
+  group.add(middle);
+  let turn = 0;
+
+  return {
+    setTendrils(stages) {
+      if (uniforms.stages.value === stages && tendrils.geometry.attributes.position) return;
+      uniforms.stages.value = stages;
+      tendrils.geometry.dispose();
+      tendrils.geometry = createTendrilShape(Math.min(stages * CRYSTAL.tendrils, MOST_TENDRILS));
+    },
+
+    // heat is the power left for each stage.
+    update(heat, beat, dt) {
+      const power = heat.reduce((sum, value) => sum + value, 0) / heat.length;
+      // Wraps at a point where the pattern is not in the middle of anything noticeable.
+      uniforms.time.value = (uniforms.time.value + dt) % 1000;
+      uniforms.beat.value = beat * Math.min(1, power * 2);
+      uniforms.power.value = power;
+      heat.forEach((value, i) => { uniforms.stagePower.value[i] = value; });
+      // It turns more slowly as the power goes, and sinks a little once it is off.
+      turn += dt * (0.05 + 0.45 * power);
+      gem.rotation.y = turn;
+      gem.position.y = Math.sin(uniforms.time.value * 0.9) * 0.05 * power - (1 - power) * 0.12;
+      shield.visible = tendrils.visible = power > 0.01;
+    },
+  };
 }
 
 // ---------------------------------------------------------------- the beat
@@ -289,78 +618,113 @@ const pulse = {
 
 // ---------------------------------------------------------------- the shutdown puzzle
 
-// Two panels side by side. The screens show a sequence, which has to be played back on the beat.
-// The second panel stays dark until a stage that is split between the two.
+// Two panels side by side, one for each hand. The buttons to press on the controller, or the keys,
+// fall down the screens. Each has to be pressed as it reaches the line at the bottom.
+// Stages use one hand or both, and a panel that is not in use stays dark.
 const shutdown = {
-  state: 'idle',                     // then 'show', 'count', 'play', and 'missed' or 'cleared'; 'done' at the end
+  state: 'idle',                     // then 'count', 'play', and 'missed' or 'cleared'; 'done' at the end
   stage: 0,
   stages: [],
-  settings: null,
   rhythm: null,
+  inVr: false,                       // whether to show controller buttons or keys
   buttons: [],                       // of both panels
   panels: [],
   startButton: null,
   lamps: null,
-  showFrom: 0,                       // beats on which the parts of this attempt start
-  countFrom: 0,
+  countFrom: 0,                      // beats on which the parts of this attempt start
   playFrom: 0,
   resumeAt: 0,                       // the beat on which the next attempt starts by itself
   plan: [],                          // sounds still to come
   judge: null,
-  missedAt: 0,
+  stoppedAt: 0,                      // the beat of the last mistake, where the symbols stop falling
   held: null,                        // what keeps a button down: a hand, or the name of a key
-  lag: { mouse: 0, key: 0, hand: 0 }, // how late presses usually arrive, learned as you play
+  lag: { key: 0, hand: 0 }, // how late presses usually arrive, learned as you play
   drawn: '',
 
   // ---- building
 
   build(group) {
-    // The start symbol, then the symbols of the buttons, side by side in one picture.
-    const symbols = [PLAY_SYMBOL, ...ENGINE_SYMBOLS];
-    this.texture = createTexture(1024, 128, (ctx) => {
-      ctx.fillStyle = '#4b5a6c';
-      ctx.fillRect(0, 0, 1024, 128);
-      symbols.forEach((path, i) => {
-        ctx.strokeStyle = '#8fa3b8';
-        ctx.lineWidth = 6;
-        ctx.strokeRect(i * 128 + 5, 5, 118, 118);
-        drawSymbol(ctx, path, i * 128 + 26, 26, 76, '#ffffff');
-      });
-    });
+    this.pictures = [KEY_LANES, HAND_LANES].map((lanes) => ({
+      tiles: createLaneTexture(lanes, true), falling: createLaneTexture(lanes, false),
+    }));
     const boxes = [];
     const lamps = [];
-    this.panels = SHUTDOWN_SIDES.map((side, index) => {
-      const { width, depth, screenWidth, screenHeight } = CONSOLE;
+    this.panels = SHUTDOWN_ANGLES.map((angle) => {
+      const { width, depth, boardHeight, screenWidth, screenHeight, screenY, screenZ } = CONSOLE;
       const place = new THREE.Group();
-      const middle = sideMatrix(side).multiply(new THREE.Matrix4().makeTranslation(consoleShift(index), 0, 0));
+      const middle = consoleMatrix(angle);
       place.applyMatrix4(middle);
       group.add(place);
       const add = (color, ...at) => boxes.push({ color, matrix: middle.clone().multiply(placed(...at)) });
-      add(0x4a4247, 0, 0.42, -depth / 2 - 0.02, width - 0.1, 0.84, depth - 0.06);
-      add(0x2c2a33, 0, 1.75, -depth + 0.08, screenWidth + 0.08, screenHeight + 0.08, 0.14);
+      const top = boardHeight - 0.26;
+      add(0x4a4247, 0, top / 2, -depth / 2 - 0.02, width - 0.1, top, depth - 0.06);
+      add(0x2c2a33, 0, screenY, screenZ - 0.05, screenWidth + 0.08, screenHeight + 0.08, 0.08);
+      add(0x4a4247, 0, screenY - 0.3, screenZ - 0.12, 0.3, 0.7, 0.08);
 
       // The board leans back a little, to face someone standing in front of it.
       const board = new THREE.Group();
-      board.position.set(0, 1.1, -0.2);
+      board.position.set(0, boardHeight, -0.2);
       board.rotation.x = -0.42;
       place.add(board);
       board.updateMatrix();
       boxes.push({ color: 0x35323c, matrix: middle.clone().multiply(board.matrix).multiply(placed(0, 0, -0.05, width - 0.1, 0.56, 0.1)) });
-      lamps.push({ color: 0xffffff, matrix: middle.clone().multiply(board.matrix).multiply(placed(0.44, 0, 0.01, 0.12, 0.12, 0.03)) });
+      lamps.push({ color: 0xffffff, matrix: middle.clone().multiply(board.matrix).multiply(placed(0.44, -0.15, 0.01, 0.12, 0.12, 0.03)) });
 
       const screen = addPanel(screenWidth, screenHeight, 700, place);
-      screen.mesh.position.set(0, 1.75, -depth + 0.155);
-      // The bar that sweeps along the beats.
-      const marker = new THREE.Mesh(new THREE.BoxGeometry(0.012, 1, 0.004), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-      marker.position.z = -depth + 0.16;
-      marker.visible = false;
-      place.add(marker);
-      return { side, place, board, screen, marker };
+      screen.mesh.position.set(0, screenY, screenZ - 0.005);
+      return { place, board, screen, falling: this.addFalling(place) };
     });
     drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
     const lampShape = new THREE.CylinderGeometry(0.5, 0.5, 1, 20).rotateX(Math.PI / 2);
     this.lamps = drawCopies(group, lampShape, new THREE.MeshBasicMaterial(), lamps);
-    this.startButton = this.addButton(this.panels[0], 0, -0.45, 0, 0.16);
+    this.startButton = this.addButton(this.panels[1], START_CELL, 0, -0.15, 0.17);
+    this.buttons = this.panels.flatMap((panel, panelIndex) => Array.from({ length: LANES }, (_, index) => (
+      Object.assign(this.addButton(panel, panelIndex * LANES + index, this.laneX(index), 0.1, 0.19), { panelIndex, index })
+    )));
+  },
+
+  // The falling symbols of one screen, drawn in one go. Only their places and colours change, so
+  // the screen itself does not have to be painted again for every frame.
+  addFalling(place) {
+    const { screenY, screenHeight, screenZ } = CONSOLE;
+    const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
+      uniforms: { shapes: { value: this.pictures[0].falling }, top: { value: screenY + screenHeight / 2 - FALL.header } },
+      transparent: true,
+      depthWrite: false,
+      vertexShader: `
+        attribute float cell;
+        varying vec2 vUv;
+        varying vec3 vColor;
+        varying float vHeight;
+        void main() {
+          // Away from the edges of a cell, so that its neighbour never shows.
+          float row = floor(cell / 8.0);
+          vUv = vec2((cell - row * 8.0 + 0.02 + uv.x * 0.96) / 8.0, (1.02 - row + uv.y * 0.96) / 2.0);
+          vColor = instanceColor;
+          vec4 spot = instanceMatrix * vec4(position, 1.0);
+          vHeight = spot.y;
+          gl_Position = projectionMatrix * modelViewMatrix * spot;
+        }`,
+      fragmentShader: `
+        uniform sampler2D shapes;
+        uniform float top;
+        varying vec2 vUv;
+        varying vec3 vColor;
+        varying float vHeight;
+        void main() {
+          // They fade in at the top of the screen.
+          vec4 picture = texture2D(shapes, vUv);
+          gl_FragColor = vec4(picture.rgb * vColor, picture.a * smoothstep(top, top - 0.05, vHeight));
+          #include <colorspace_fragment>
+        }`,
+    }), FALL.most);
+    mesh.geometry.setAttribute('cell', new THREE.InstancedBufferAttribute(new Float32Array(FALL.most), 1));
+    mesh.setColorAt(0, new THREE.Color());
+    mesh.position.z = screenZ + 0.002;
+    mesh.count = 0;
+    mesh.frustumCulled = false;      // it draws nothing unless the puzzle is being played
+    place.add(mesh);
+    return mesh;
   },
 
   // Buttons share one picture; only their colour changes.
@@ -370,32 +734,25 @@ const shutdown = {
     for (let i = 0; i < uv.count; i++) {
       // The front shows the symbol, and the other sides a plain corner of the picture.
       const front = i >= 16 && i < 20;
-      if (front) uv.setXY(i, (cell + uv.getX(i)) / 8, uv.getY(i));
-      else uv.setXY(i, 0.99, 0.5);
+      if (front) uv.setXY(i, ((cell % 8) + uv.getX(i)) / 8, (1 - Math.floor(cell / 8) + uv.getY(i)) / 2);
+      else uv.setXY(i, 0.99, 0.1);
     }
-    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map: this.texture }));
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map: this.pictures[0].tiles }));
     mesh.position.set(x, y, 0.025);
     panel.board.add(mesh);
-    return { mesh, panel, pressed: 0, flash: 0, flashColor: new THREE.Color() };
+    return { mesh, panel, pressed: 0, flash: 0, hit: 0, flashColor: new THREE.Color() };
+  },
+
+  // Shows controller buttons in the headset, and keys on a laptop.
+  setPictures(inVr) {
+    if (this.inVr === inVr) return;
+    this.inVr = inVr;
+    const { tiles, falling } = this.pictures[inVr ? 1 : 0];
+    for (const { mesh } of [this.startButton, ...this.buttons]) mesh.material.map = tiles;
+    for (const panel of this.panels) panel.falling.material.uniforms.shapes.value = falling;
   },
 
   newGame(settings, rhythm, random) {
-    if (!this.settings || this.settings.buttons !== settings.buttons) {
-      for (const { mesh } of this.buttons) {
-        mesh.removeFromParent();
-        mesh.geometry.dispose();
-        mesh.material.dispose();
-      }
-      this.buttons = this.panels.flatMap((panel, index) => Array.from({ length: settings.buttons }, (_, i) => {
-        // Two rows, filled from the top left.
-        const columns = Math.ceil(settings.buttons / 2);
-        const row = Math.floor(i / columns);
-        const inRow = row ? settings.buttons - columns : columns;
-        const button = this.addButton(panel, i + 1, ((i % columns) - (inRow - 1) / 2) * 0.2, row ? -0.1 : 0.1, 0.18);
-        return Object.assign(button, { panelIndex: index, index: i });
-      }));
-    }
-    this.settings = settings;
     this.rhythm = rhythm;
     this.stages = createShutdownPuzzle(settings, random);
     this.stage = 0;
@@ -405,7 +762,8 @@ const shutdown = {
   // ---- playing
 
   get current() { return this.stages[Math.min(this.stage, this.stages.length - 1)]; },
-  isLive(panelIndex) { return panelIndex === 0 || this.current.split; },
+  isLive(panelIndex) { return this.current.panels.includes(panelIndex); },
+  get running() { return !['idle', 'done'].includes(this.state); },
 
   stop() {
     this.state = this.stage < this.stages.length ? 'idle' : 'done';
@@ -414,29 +772,23 @@ const shutdown = {
     this.held = null;
   },
 
-  // Plans a whole attempt: the sequence is shown, four beats are counted in, then it is your turn.
+  // Plans a whole attempt. The first symbols are already falling while four beats are counted in.
   start(beat) {
-    const { notes, beats } = this.current;
-    const { secondsPerBeat } = pulse;
-    this.state = 'show';
-    this.showFrom = beat;
-    this.countFrom = beat + beats + 1;
-    this.playFrom = this.countFrom + 4;
+    for (const code of KEY_LANES.flat()) keys.delete(code); // stop walking with keys that now play
+    this.state = 'count';
+    this.countFrom = beat;
+    this.playFrom = beat + 4;
     this.held = null;
-    this.judge = createJudge(notes, secondsPerBeat, this.rhythm.window);
-    this.plan = notes.map((note) => ({
-      time: pulse.timeOf(beat + note.beat), ...this.toneOf(note.panel, note.button, note.length),
-    }));
-    for (let i = 0; i < 4; i++) {
-      this.plan.push({ time: pulse.timeOf(this.countFrom + i), from: i === 3 ? 1320 : 880, length: 0.06, volume: 0.12 });
-    }
+    this.judge = createJudge(this.current.notes, pulse.secondsPerBeat, this.rhythm.window);
+    this.plan = [0, 1, 2, 3].map((i) => (
+      { time: pulse.timeOf(beat + i), from: i === 3 ? 1320 : 880, length: 0.06, volume: 0.12 }
+    ));
   },
 
   // The second panel sounds an octave lower.
-  toneOf(panel, button, length = 0) {
+  toneOf(panel, button) {
     return {
-      from: SYMBOL_TONES[button] / (panel ? 2 : 1), type: panel ? 'triangle' : 'sine', volume: panel ? 0.24 : 0.16,
-      length: length ? length * pulse.secondsPerBeat : 0.25,
+      from: LANE_TONES[button] / (panel ? 2 : 1), type: panel ? 'triangle' : 'sine', volume: panel ? 0.24 : 0.16, length: 0.25,
     };
   },
 
@@ -456,7 +808,7 @@ const shutdown = {
     button.pressed = 1;
     const { panelIndex, index } = button;
     if (!this.isLive(panelIndex)) return;
-    if (this.judge && (this.state === 'play' || this.state === 'count' || this.state === 'missed')) {
+    if (['count', 'play', 'missed'].includes(this.state)) {
       const sincePlay = time - pulse.timeOf(this.playFrom);
       this.learnLag(panelIndex, index, sincePlay, kind);
       if (this.state === 'missed') return;
@@ -466,9 +818,8 @@ const shutdown = {
         this.miss();
         return;
       }
+      if (result === 'hit') button.hit = 1;
       if (result === 'hit' && this.judge.holding) this.held = { source, kind, button };
-    } else if (this.state !== 'idle' && this.state !== 'done') {
-      return; // watch first
     }
     this.flash(button, [0.5, 3, 4]);
     pulse.sound(pulse.now(), this.toneOf(panelIndex, index));
@@ -481,8 +832,7 @@ const shutdown = {
     if (this.judge.failed) this.miss();
   },
 
-  // Follows how late the right presses are, such as with a touchpad that takes a moment to notice
-  // a tap. A press that came too late counts as well, so the next attempt is judged fairly.
+  // Follows how late the right presses are, because a controller takes a moment to report one. A press that came too late counts as well, so the next attempt is judged fairly.
   learnLag(panel, index, time, kind) {
     const note = this.judge.notes[this.judge.next];
     if (!note || note.panel !== panel || note.button !== index) return;
@@ -493,6 +843,7 @@ const shutdown = {
 
   miss() {
     this.state = 'missed';
+    this.stoppedAt = pulse.beatAt(pulse.now());
     this.held = null;
     this.plan = [];
     playTones([170, 120], 0.3, 'sawtooth');
@@ -515,8 +866,7 @@ const shutdown = {
   update(time, near) {
     const beat = pulse.beatAt(time);
     // Walking off stops everything but your turn, where it simply counts as a mistake.
-    if (!near && ['show', 'count', 'cleared'].includes(this.state)) this.stop();
-    if (this.state === 'show' && beat >= this.countFrom - 0.5) this.state = 'count';
+    if (!near && ['count', 'cleared'].includes(this.state)) this.stop();
     if (this.state === 'count' && beat >= this.playFrom - 0.5) this.state = 'play';
     if (this.state === 'play') {
       const kind = this.held ? this.held.kind : this.lastKind;
@@ -543,20 +893,11 @@ const shutdown = {
   draw(time, holders, dt) {
     const beat = pulse.beatAt(time);
     const strength = pulse.strength(time);
-    const { notes, beats } = this.current;
-
-    // The note being shown lights up its button.
-    let shown = null;
-    if (this.state === 'show') {
-      shown = notes.findIndex((note) => {
-        const at = beat - this.showFrom - note.beat;
-        return at >= 0 && at < (note.length || 0.4);
-      });
-    }
     const aimed = holders.map(({ target }) => target && target.item);
     const paint = (button, live) => {
       button.pressed = Math.max(0, button.pressed - dt * 6);
       button.flash = Math.max(0, button.flash - dt);
+      button.hit = Math.max(0, button.hit - dt * 4);
       const down = this.held && this.held.button === button;
       button.mesh.position.z = 0.025 - (down ? 1 : button.pressed) * 0.025;
       const { color } = button.mesh.material;
@@ -568,11 +909,7 @@ const shutdown = {
         if (aimed.includes(button) && live) color.setScalar(1.5);
       }
     };
-    for (const button of this.buttons) {
-      paint(button, this.isLive(button.panelIndex));
-      const note = shown !== null && notes[shown];
-      if (note && note.panel === button.panelIndex && note.button === button.index) button.mesh.material.color.setRGB(0.5, 3, 4);
-    }
+    for (const button of this.buttons) paint(button, this.isLive(button.panelIndex));
     paint(this.startButton, this.state === 'idle');
     if (this.state === 'idle' && !aimed.includes(this.startButton)) this.startButton.mesh.material.color.setRGB(0.6, 1.2 + strength, 1.6 + strength);
 
@@ -585,145 +922,126 @@ const shutdown = {
     });
     this.lamps.instanceColor.needsUpdate = true;
 
-    // The bar is in the middle of a slot on its beat.
-    const from = { show: this.showFrom, play: this.playFrom, count: this.playFrom }[this.state];
-    const at = beat - from + 0.5;
-    const layout = this.layOutSlots(beats);
-    const row = Math.floor(at / layout.columns);
-    const visible = from !== undefined && at >= 0 && at < beats;
-    this.panels.forEach(({ marker }, i) => {
-      marker.visible = visible && this.isLive(i);
-      if (!marker.visible) return;
-      const x = layout.left + (at - row * layout.columns) * layout.size;
-      const y = layout.top + (row + 0.5) * layout.size;
-      marker.position.x = (x / layout.width - 0.5) * CONSOLE.screenWidth;
-      marker.position.y = 1.75 + (0.5 - y / layout.height) * CONSOLE.screenHeight;
-      marker.scale.y = (layout.size / layout.height) * CONSOLE.screenHeight;
-    });
+    this.panels.forEach(({ falling }, i) => this.drawFalling(falling, i, this.state === 'missed' ? this.stoppedAt : beat));
 
     // The screens are only painted again when something on them changes.
     const counted = this.state === 'count' ? Math.floor(beat - this.countFrom) + 1 : 0;
-    const wanted = [this.state, this.stage, shown, counted, this.judge && this.judge.next, this.drawnGame].join();
+    const wanted = [this.state, this.stage, counted, this.drawnGame, this.inVr].join();
     if (wanted === this.drawn) return;
     this.drawn = wanted;
-    this.panels.forEach(({ screen }, i) => screen.draw((ctx) => this.drawScreen(ctx, i, layout, shown, counted)));
+    this.panels.forEach(({ screen }, i) => screen.draw((ctx, w, h) => this.drawScreen(ctx, w, h, i, counted)));
   },
 
-  // Where the beats go on a screen, in pixels.
-  layOutSlots(beats) {
-    const width = CONSOLE.screenWidth * 700;
-    const height = CONSOLE.screenHeight * 700;
-    const rows = Math.ceil(beats / SLOTS_PER_ROW);
-    const columns = Math.ceil(beats / rows);
-    const size = Math.min((width - 40) / columns, (height - 92) / rows, 125);
-    return { width, height, columns, size, left: (width - size * columns) / 2, top: 76 + (height - 88 - size * rows) / 2 };
+  laneX(index) { return (index - (LANES - 1) / 2) * LANE; },
+
+  drawFalling(mesh, panel, beat) {
+    const { screenY, screenHeight } = CONSOLE;
+    const line = screenY - screenHeight / 2 + FALL.line;
+    const top = screenY + screenHeight / 2 - FALL.header;
+    const perBeat = (top - line) / FALL.beats;
+    const matrix = new THREE.Matrix4();
+    const color = new THREE.Color();
+    let count = 0;
+    const add = (cell, x, y, width, height) => {
+      if (count === FALL.most) return;
+      mesh.setMatrixAt(count, matrix.makeScale(width, height, 1).setPosition(x, y, 0));
+      mesh.setColorAt(count, color);
+      mesh.geometry.attributes.cell.setX(count, cell);
+      count += 1;
+    };
+
+    if (this.judge && ['count', 'play', 'missed'].includes(this.state)) {
+      const { notes, next, holding } = this.judge;
+      notes.forEach((note, i) => {
+        if (note.panel !== panel || (i < next && note !== holding)) return;
+        // A symbol that is being held stays on the line while its bar runs out.
+        const y = Math.max(line + (this.playFrom + note.beat - beat) * perBeat, note === holding ? line : -Infinity);
+        if (y > top || y < line - FALL.line) return;
+        const x = this.laneX(note.button);
+        const wrong = this.state === 'missed' && i === next;
+        if (note.length) {
+          const end = Math.min(top, line + (this.playFrom + note.beat + note.length - beat) * perBeat);
+          color.set(wrong ? COLORS.red : LANE_COLORS[note.button]).multiplyScalar(0.45);
+          if (end > y) add(PLAIN_CELL, x, (y + end) / 2, FALL.size * 0.4, end - y);
+        }
+        color.set(wrong ? COLORS.red : LANE_COLORS[note.button]);
+        add(panel * LANES + note.button, x, y, FALL.size, FALL.size);
+      });
+    }
+    // A press in time makes the symbol on the line swell and fade.
+    for (const button of this.buttons) {
+      if (button.panelIndex !== panel || !button.hit) continue;
+      color.set(COLORS.green).multiplyScalar(button.hit);
+      const size = FALL.size * (1.7 - 0.6 * button.hit);
+      add(panel * LANES + button.index, this.laneX(button.index), line, size, size);
+    }
+    mesh.count = count;
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.instanceColor.needsUpdate = true;
+    mesh.geometry.attributes.cell.needsUpdate = true;
   },
 
-  drawScreen(ctx, panel, { width, columns, size, left, top }, shown, counted) {
+  drawScreen(ctx, width, height, panel, counted) {
     if (!this.isLive(panel) && this.state !== 'done') return;
-    const done = this.state === 'done';
-    const { notes, beats, hidden } = this.current;
+    const pixels = width / CONSOLE.screenWidth;
     const lit = '#6fe3ff';
     const dim = '#3b4a5e';
 
-    // Along the top: watch or play, the count in, and the stages.
-    const mode = { idle: PLAY_SYMBOL, show: EYE_SYMBOL, cleared: EYE_SYMBOL }[this.state] || HAND_SYMBOL;
-    if (!done) drawSymbol(ctx, mode, 24, 14, 50, this.state === 'missed' ? COLORS.red : lit);
+    // Along the top: the count in, and the stages.
+    const middle = (FALL.header / 2) * pixels;
     if (this.state === 'count') {
       for (let i = 0; i < 4; i++) {
         ctx.fillStyle = i < counted ? lit : dim;
         ctx.beginPath();
-        ctx.arc(width / 2 + (i - 1.5) * 50, 39, 15, 0, Math.PI * 2);
+        ctx.arc(width / 2 + (i - 1.5) * 50, middle, 15, 0, Math.PI * 2);
         ctx.fill();
       }
     }
     this.stages.forEach((_, i) => {
-      const x = width - 34 - (this.stages.length - 1 - i) * 42;
       ctx.lineWidth = 4;
       ctx.strokeStyle = i === this.stage ? lit : dim;
       ctx.fillStyle = i < this.stage ? COLORS.green : COLORS.background;
       ctx.beginPath();
-      ctx.arc(x, 39, 13, 0, Math.PI * 2);
+      ctx.arc(width - 34 - (this.stages.length - 1 - i) * 42, middle, 13, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     });
-    if (done) {
-      drawSymbol(ctx, 'M12 52L26 38L42 54L76 18L90 32L42 82Z', width / 2 - 70, 100, 140, COLORS.green);
+    if (this.state === 'done') {
+      drawSymbol(ctx, 'M12 52L26 38L42 54L76 18L90 32L42 82Z', width / 2 - 90, height / 2 - 75, 180, COLORS.green);
       return;
     }
 
-    const centre = (beat) => [left + (beat % columns + 0.5) * size, top + (Math.floor(beat / columns) + 0.5) * size];
-    ctx.fillStyle = '#18283a';
-    for (let beat = 0; beat < beats; beat++) {
-      const [x, y] = centre(beat);
-      ctx.fillRect(x - size / 2 + 3, y - size / 2 + 3, size - 6, size - 6);
+    // A lane for each button, and the line with the outlines that the symbols have to reach.
+    const line = height - FALL.line * pixels;
+    const size = FALL.size * pixels;
+    for (let i = 0; i < LANES; i++) {
+      const x = width / 2 + this.laneX(i) * pixels;
+      ctx.fillStyle = '#142234';
+      ctx.fillRect(x - LANE * pixels * 0.46, FALL.header * pixels, LANE * pixels * 0.92, height);
     }
-    if (this.state === 'idle' || this.state === 'cleared') return;
-
-    // A hidden sequence is only visible while it is shown, up to the beat it has reached.
-    const { next } = this.judge;
-    const missed = this.state === 'missed';
-    const covered = hidden && this.state !== 'show';
-    const taken = new Set();
-    notes.forEach((note, i) => {
-      const double = note.beat % 1 !== 0 || (notes[i + 1] && notes[i + 1].beat === note.beat + 0.5);
-      const slot = Math.floor(note.beat);
-      taken.add(slot);
-      if (note.length) taken.add(slot + 1);
-      const played = this.state !== 'show' && i < next;
-      const wrong = missed && i === next;
-      if (covered && !played && !wrong) return;
-      let [x, y] = centre(slot);
-      if (double) x += (note.beat % 1 ? 0.24 : -0.24) * size;
-      const color = wrong ? COLORS.red : played ? COLORS.green : i === shown ? lit : '#e8eef5';
-      if (note.panel !== panel) {
-        // Played on the other panel, so point at it.
-        ctx.strokeStyle = dim;
-        ctx.lineWidth = 7;
-        const way = (note.panel ? 1 : -1) * size * 0.1;
-        ctx.stroke(new Path2D(`M${x - way} ${y - size * 0.16}L${x + way} ${y}L${x - way} ${y + size * 0.16}`));
-        return;
-      }
-      const big = size * (double ? 0.42 : 0.66);
-      if (note.length) {
-        // A bar for as long as the button is held.
-        ctx.fillStyle = color;
-        ctx.globalAlpha = 0.5;
-        const [endX, endY] = centre(slot + note.length);
-        if (endY === y) {
-          ctx.fillRect(x, y - size * 0.09, endX - x, size * 0.18);
-        } else {
-          // It carries on in the next row.
-          ctx.fillRect(x, y - size * 0.09, size / 2, size * 0.18);
-          ctx.fillRect(endX - size / 2, endY - size * 0.09, size / 2, size * 0.18);
-        }
-        ctx.fillRect(endX - 5, endY - size * 0.22, 10, size * 0.44);
-        ctx.globalAlpha = 1;
-      }
-      drawSymbol(ctx, ENGINE_SYMBOLS[note.button], x - big / 2, y - big / 2, big, color);
-    });
-    if (covered) return;
-    ctx.fillStyle = dim;
-    for (let beat = 0; beat < beats; beat++) {
-      if (taken.has(beat)) continue;
-      const [x, y] = centre(beat);
-      ctx.beginPath();
-      ctx.arc(x, y, size * 0.08, 0, Math.PI * 2);
-      ctx.fill();
+    ctx.fillStyle = '#24364c';
+    ctx.fillRect(0, line - size * 0.72, width, size * 1.44);
+    const { image } = this.pictures[this.inVr ? 1 : 0].falling;
+    ctx.globalAlpha = 0.3;
+    for (let i = 0; i < LANES; i++) {
+      const x = width / 2 + this.laneX(i) * pixels - size / 2;
+      ctx.drawImage(image, (panel * LANES + i) * 128, 0, 128, 128, x, line - size / 2, size, size);
     }
+    ctx.globalAlpha = 1;
   },
 };
 
 // ---------------------------------------------------------------- the engine room
 
 const engineRoom = {
-  hint: 'Walk around the reactor · Click the buttons, or press 1 to 0 · Q and E turn · R stops the puzzle · N for a new game · Esc for menu',
+  hint: 'Click the blue button, then press the keys on the line · R stops · N new game · Esc menu',
   start: { x: RING_CENTER.x, z: RING_CENTER.z + RING.radius - 0.9 },
   group: new THREE.Group(),
   puzzle: shutdown,                  // the one being played; more will follow it
   exit: null,                        // the door to the bridge
   shutter: 0,                        // the way in: 0 is open, 1 is shut
-  heat: [],                          // how bright each band of the reactor is, from 1 to 0
+  crystal: null,
+  heat: [],                          // the power left for each stage of the puzzles, from 1 to 0
 
   build() {
     const { group } = this;
@@ -735,18 +1053,14 @@ const engineRoom = {
 
     this.gate = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, DOOR.height, 0.08), new THREE.MeshLambertMaterial({ color: 0x8d7f7c }));
     group.add(this.gate);
-    // What hides things from a pointer. Unseen, and simpler than what is drawn.
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(RING.core, RING.core, RING.height, RING.sides), new THREE.MeshBasicMaterial());
-    core.position.y = RING.height / 2;
-    core.visible = false;
-    group.add(core);
+    this.crystal = createCrystal(group);
 
     // This door is placed in the coordinates of the whole station, like the cargo bay's.
     const outside = new THREE.Group();
     outside.position.copy(group.position).negate();
     group.add(outside);
     this.exit = createDoor(outside, RING_CENTER.z - RING.radius, EXIT_BUTTON_OUT);
-    this.blockers = [shell, core, this.gate, this.exit.mesh];
+    this.blockers = [shell, this.gate, this.exit.mesh];
 
     // End of the passage, until the bridge exists.
     const notice = addPanel(1.3, 0.6, 320, outside);
@@ -763,56 +1077,12 @@ const engineRoom = {
     group.updateMatrixWorld(true);
   },
 
-  // The reactor has one glowing band for each stage of the puzzles.
-  buildCore(count) {
-    if (this.bands) {
-      if (this.bands.count === count) return;
-      for (const mesh of [this.bands, this.collars]) {
-        mesh.removeFromParent();
-        mesh.dispose();
-      }
-    }
-    const { core, height, sides } = RING;
-    const bottom = 0.35;
-    const size = (height - bottom - 0.4) / count;
-    this.coreShape = this.coreShape || new THREE.CylinderGeometry(1, 1, 1, sides * 2, 1, true);
-    this.collarShape = this.collarShape || new THREE.CylinderGeometry(1, 1, 1, sides * 2);
-    this.coreMaterial = this.coreMaterial || new THREE.MeshBasicMaterial({
-      map: createTexture(512, 128, (ctx, w, h) => {
-        const random = createRandom(5);
-        ctx.fillStyle = '#c8c8c8';
-        ctx.fillRect(0, 0, w, h);
-        for (let i = 0; i < 90; i++) {
-          ctx.fillStyle = random() < 0.5 ? 'rgba(255, 255, 255, 0.35)' : 'rgba(0, 0, 0, 0.16)';
-          ctx.fillRect(random() * w, 0, 2 + random() * 9, h);
-        }
-        // Dimmer towards the edges of the band.
-        const edges = ctx.createLinearGradient(0, 0, 0, h);
-        edges.addColorStop(0, 'rgba(0, 0, 0, 0.6)');
-        edges.addColorStop(0.3, 'rgba(0, 0, 0, 0)');
-        edges.addColorStop(0.7, 'rgba(0, 0, 0, 0)');
-        edges.addColorStop(1, 'rgba(0, 0, 0, 0.6)');
-        ctx.fillStyle = edges;
-        ctx.fillRect(0, 0, w, h);
-      }),
-    });
-    this.collarMaterial = this.collarMaterial || new THREE.MeshLambertMaterial();
-    const at = (i) => bottom + i * size;
-    this.bands = drawCopies(this.group, this.coreShape, this.coreMaterial, Array.from({ length: count }, (_, i) => ({
-      color: 0xffffff, matrix: placed(0, at(i) + size / 2, 0, core, size, core),
-    })));
-    const collars = Array.from({ length: count - 1 }, (_, i) => ({ color: 0x4d4348, matrix: placed(0, at(i + 1), 0, core + 0.08, 0.14, core + 0.08) }));
-    collars.push({ color: 0x4d4348, matrix: placed(0, bottom / 2, 0, core + 0.25, bottom, core + 0.25) });
-    collars.push({ color: 0x4d4348, matrix: placed(0, height - 0.2, 0, core + 0.25, 0.4, core + 0.25) });
-    this.collars = drawCopies(this.group, this.collarShape, this.collarMaterial, collars);
-  },
-
   newGame(random, level) {
     pulse.setTempo(level.rhythm.bpm);
     shutdown.drawnGame = (shutdown.drawnGame || 0) + 1;
     shutdown.restarting = false;
     shutdown.newGame(level.shutdown, level.rhythm, random);
-    this.buildCore(shutdown.stages.length);
+    this.crystal.setTendrils(shutdown.stages.length);
     this.heat = shutdown.stages.map(() => 1);
     setDoor(this.exit, 'locked');
     this.exit.slide = 0;
@@ -845,7 +1115,7 @@ const engineRoom = {
   isBlocked(x, z) {
     const margin = 0.25;
     const { side, across, out, distance } = this.measure(x, z);
-    if (distance < RING.rail + margin) return true;
+    if (distance < RING.keepOut) return true;
     if (out < RING.radius - margin) return false;
     if (across > DOOR.width / 2 - margin) return true;
     if (side === ENTRY_SIDE) return this.shutter > 0;
@@ -857,7 +1127,7 @@ const engineRoom = {
   findTarget(origin, nearReach) {
     const toExit = findDoorButton(this.exit, this.blockers, origin, nearReach);
     if (toExit) return toExit;
-    const items = [shutdown.startButton, ...shutdown.buttons];
+    const items = [shutdown.startButton];
     const point = new THREE.Vector3();
     const near = items.find(({ mesh }) => mesh.getWorldPosition(point).distanceTo(origin) < nearReach);
     const hit = near ? null : raycaster.intersectObjects([...this.blockers, ...items.map(({ mesh }) => mesh)], false)[0];
@@ -865,29 +1135,37 @@ const engineRoom = {
     if (!item) return null;
     return {
       item,
-      timed: true,
       point: hit ? hit.point : item.mesh.getWorldPosition(new THREE.Vector3()),
-      press: (holder, time) => this.press(item, time, holder === laptopHolder ? 'mouse' : 'hand', holder),
+      press: (holder, time) => shutdown.pressStart(time),
     };
   },
 
-  press(item, time, kind, source) {
-    shutdown.lastKind = kind;
-    if (item === shutdown.startButton) shutdown.pressStart(time);
-    else shutdown.press(item, time, kind, source);
-  },
+  // While a puzzle is running, its buttons and keys do nothing else.
+  get takesButtons() { return game.room === 'engine' && shutdown.running; },
 
-  // The number keys press the buttons too, because aiming a touchpad in time is hard.
+  // A key, by its code. Says whether the puzzle used it.
   pressKey(code, time) {
-    if (code === 'Enter' && this.isNear()) this.press(shutdown.startButton, time, 'key', code);
-    const match = /^(?:Digit|Numpad)(\d)$/.exec(code);
-    const button = match && shutdown.buttons[(Number(match[1]) + 9) % 10];
-    if (button && this.isNear()) this.press(button, time, 'key', code);
+    if (code === 'Enter' && game.room === 'engine' && this.isNear()) shutdown.pressStart(time);
+    return this.takesButtons && this.pressLane(KEY_LANES, null, code, 'key', time);
   },
 
-  release(source, time) {
-    shutdown.release(source, time);
+  // A button on a controller: 'trigger', 'grip', 'A', 'B', 'X' or 'Y'.
+  pressController(handedness, name, time) {
+    return this.takesButtons && this.pressLane(HAND_LANES, handedness === 'left' ? 0 : 1, name, 'hand', time);
   },
+
+  pressLane(lanes, panel, name, kind, time) {
+    const button = shutdown.buttons.find(({ panelIndex, index }) => (
+      (panel === null || panel === panelIndex) && lanes[panelIndex][index] === name
+    ));
+    if (!button) return false;
+    shutdown.lastKind = kind;
+    shutdown.press(button, time, kind, panel === null ? name : `${panel} ${name}`);
+    return true;
+  },
+
+  releaseKey(code, time) { shutdown.release(code, time); },
+  releaseController(handedness, name, time) { shutdown.release(`${handedness === 'left' ? 0 : 1} ${name}`, time); },
 
   isNear() {
     const head = headPosition(new THREE.Vector3());
@@ -904,6 +1182,7 @@ const engineRoom = {
     this.gate.position.set(0, DOOR.height * (1.5 - this.shutter), RING.radius + 0.06);
     this.gate.visible = this.shutter > 0;
 
+    shutdown.setPictures(renderer.xr.isPresenting);
     const time = pulse.now();
     if (inside && active) {
       pulse.volume = 0.25 + 0.75 * (this.heat.reduce((sum, heat) => sum + heat, 0) / this.heat.length);
@@ -920,17 +1199,10 @@ const engineRoom = {
     shutdown.draw(time, holders, dt);
     updateDoor(this.exit, holders, dt);
 
-    // Finished bands go dark from the top down, and the rest beat like a heart.
-    const strength = pulse.strength(time);
-    const color = new THREE.Color();
-    this.glow.material.color.setRGB(1, 0.42, 0.12).multiplyScalar(shutdown.state === 'done' ? 0.08 : 0.15 + strength);
-    this.heat = this.heat.map((heat, i) => {
-      const band = this.heat.length - 1 - i;
-      const next = THREE.MathUtils.clamp(heat + (i < shutdown.stage ? -dt : dt) / 0.8, 0, 1);
-      color.setRGB(0.05, 0.07, 0.11).lerp(new THREE.Color(1.5, 0.5, 0.12).multiplyScalar(0.55 + 0.6 * strength), next);
-      this.bands.setColorAt(band, color);
-      return next;
-    });
-    this.bands.instanceColor.needsUpdate = true;
+    // Each finished stage cuts off some of the energy, until the crystal goes dark.
+    this.heat = this.heat.map((heat, i) => THREE.MathUtils.clamp(heat + (i < shutdown.stage ? -dt : dt) / 0.8, 0, 1));
+    this.crystal.update(this.heat, pulse.strength(time), dt);
+    const lit = shutdown.state === 'done' ? 0.08 : 0.15 + 0.8 * pulse.strength(time);
+    this.glow.material.color.setRGB(0.5, 0.2, 1).multiplyScalar(lit);
   },
 };
