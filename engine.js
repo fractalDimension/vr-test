@@ -1034,7 +1034,7 @@ const shutdown = {
 // ---------------------------------------------------------------- the engine room
 
 const engineRoom = {
-  hint: 'Walk around the crystal · Click the blue button to start, then press the keys as they reach the line · R stops · N for a new game · Esc for menu',
+  hint: 'Click the blue button, then press the keys on the line · R stops · N new game · Esc menu',
   start: { x: RING_CENTER.x, z: RING_CENTER.z + RING.radius - 0.9 },
   group: new THREE.Group(),
   puzzle: shutdown,                  // the one being played; more will follow it
