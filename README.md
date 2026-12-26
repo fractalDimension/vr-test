@@ -1,12 +1,12 @@
 # Space Station Escape
 
-A WebXR escape room built with [three.js](https://threejs.org), for a VR headset's browser or a laptop with mouse and keyboard. You start locked in the cargo bay. Solve its puzzle and the engine room door opens, with a green light above it. The engine room and the bridge are not built yet.
+A WebXR escape room built with [three.js](https://threejs.org), for a VR headset's browser or a laptop with mouse and keyboard. You start locked in the cargo bay. Solve its puzzle and the light above the engine room door turns green. Then press the button beside the door to open it. The engine room and the bridge are not built yet.
 
 ## The puzzles
 
 Each playthrough picks one of these at random and makes a new version that can always be solved. Choose easy, medium or hard in the start menu. `LEVELS` at the top of `game.js` says what each one changes.
 
-- **Cargo clues:** symbols show what is in each crate, and picture rules on the screen say which pad each one goes on. There is exactly one answer.
+- **Cargo clues:** crates are scattered around the room, with symbols that show what is in each. Picture rules on a notepad, which you also have to find, say which pad each one goes on. Hold a button to bring the notepad up to your face. There is exactly one answer.
   - A crate, an arrow and the pads: it goes on a green pad, or not on the crossed out one.
   - Two crates side by side under a two-way arrow, in green: they are next to each other, either way round.
   - The same two crates both ways round, each crossed out in red: they are not next to each other.
@@ -32,11 +32,14 @@ VR itself needs an `https://` address, such as the GitHub Pages site.
 | Scan a box | Click it | Right trigger |
 | Walk around a box | Q and E | Walk, or left stick |
 | Pick up a crate | Click it | Hold grip or trigger |
+| Pick up the notepad | Click it | Grip or trigger |
+| Read the notepad | Hold Space | Hold X |
 | Pick up a scanned box | F or right-click | Hold grip |
 | Place it | Look at a pad and click | Let go over a pad |
 | Turn a tile | Click it | Point and pull the trigger |
 | Throw | Right-click or F | Let go while swinging |
-| Put everything back | R | A or X |
+| Open the solved door | Click the button beside it | Point at the button and pull the trigger |
+| Put everything back | R | A |
 | New puzzle | N | Hold B or Y for a second |
 
 ## Files

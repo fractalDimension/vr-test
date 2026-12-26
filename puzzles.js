@@ -162,61 +162,6 @@ function createRoutePuzzle(columns, rows, random) {
   }
 }
 
-// The winding channels between the tiles of the routing puzzle, on walls laid out flat.
-//
-// A path runs from (u0, v0) to (u1, v1), always forwards along u apart from short switchbacks, and
-// wanders between low and high in v. canCross says where along u it may change v. Each run keeps
-// at least one pitch away from the last, so a path never touches itself.
-function createWindingPath({ from: [u0, v0], to: [u1, v1], low, high, pitch, canCross }, random) {
-  const stops = [];
-  for (let u = u0 + pitch; u <= u1 - pitch / 2;) {
-    if (canCross(u)) {
-      stops.push(u);
-      u += pitch * (1 + random() * 0.6);
-    } else {
-      u += pitch / 8;
-    }
-  }
-  const pickLevel = (allowed) => {
-    const levels = [low, high, v1].filter(allowed);
-    for (let v = low + pitch / 4; v < high; v += pitch / 4) if (allowed(v)) levels.push(v);
-    return levels.length ? levels[Math.floor(random() * levels.length)] : null;
-  };
-  const points = [[u0, v0]];
-  let v = v0;
-  const crossTo = (u, level) => {
-    points.push([u, v], [u, level]);
-    v = level;
-  };
-  const apart = (a, b) => Math.abs(a - b) >= pitch - 1e-6;
-  // From here it can still get back to v1 without touching itself.
-  const canReturn = (level) => level === v1 || apart(level, v1);
-
-  // The last stop is kept for getting back to v1.
-  let i = 0;
-  while (i < stops.length - 1) {
-    if (i + 3 < stops.length && random() < 0.6) {
-      // A switchback: run on, double back at another level, then run on again beyond that one.
-      const side = random() < 0.5 ? 1 : -1;
-      const beyond = (a, b) => (a - b) * side >= pitch - 1e-6;
-      const back = pickLevel((level) => beyond(level, v) && beyond(side > 0 ? high : low, level));
-      const on = back === null ? null : pickLevel((level) => beyond(level, back) && canReturn(level));
-      if (on !== null) {
-        crossTo(stops[i + 2], back);
-        crossTo(stops[i], on);
-        i += 3;
-        continue;
-      }
-    }
-    const level = pickLevel((other) => apart(other, v) && canReturn(other));
-    if (level !== null) crossTo(stops[i], level);
-    i += 1;
-  }
-  if (Math.abs(v - v1) > 1e-6) crossTo(stops[stops.length - 1], v1);
-  points.push([u1, v1]);
-  return tidyPath(points);
-}
-
 // Drops repeated points and points in the middle of a straight run.
 function tidyPath(points) {
   const result = [];
@@ -230,6 +175,94 @@ function tidyPath(points) {
     result.push(point);
   }
   return result;
+}
+
+// The winding channels of the routing puzzle, drawn on a sheet of squared paper.
+//
+// Each link joins two points. A link's from and to are [x, y, dx, dy]: a point, and the step it has
+// to leave by. isFree says which points may be used, and canClimb in which columns a path may go
+// up or down. No two paths share a point, so they never touch. Returns a list of points for each
+// link, or null if one of them found no way through.
+function createWiring({ width, height, isFree, canClimb, links }, random) {
+  const used = new Uint8Array(width * height);
+  const at = (x, y) => y * width + x;
+  const isOpen = (x, y) => x >= 0 && y >= 0 && x < width && y < height && !used[at(x, y)] && isFree(x, y);
+  const firstStep = ([x, y, dx, dy]) => [x + dx, y + dy];
+
+  for (const { from, to } of links) for (const [x, y] of [from, to]) used[at(x, y)] = 1;
+  // Keep the way out of every end clear before drawing anything.
+  const exits = links.map(({ from, to }) => [firstStep(from), firstStep(to)]);
+  for (const [[x1, y1], [x2, y2]] of exits) {
+    if (!isOpen(x1, y1)) return null;
+    used[at(x1, y1)] = 1;
+    if (x1 === x2 && y1 === y2) continue;
+    if (!isOpen(x2, y2)) return null;
+    used[at(x2, y2)] = 1;
+  }
+
+  // The shortest way for each link.
+  const paths = [];
+  for (const [[x1, y1], [x2, y2]] of exits) {
+    const start = at(x1, y1);
+    const goal = at(x2, y2);
+    used[goal] = 0;
+    const cameFrom = new Map([[start, -1]]);
+    const queue = [start];
+    for (let i = 0; i < queue.length && !cameFrom.has(goal); i++) {
+      const x = queue[i] % width;
+      const y = Math.floor(queue[i] / width);
+      for (const [dx, dy] of EDGE_STEPS) {
+        const next = at(x + dx, y + dy);
+        if ((dy && !canClimb(x)) || !isOpen(x + dx, y + dy) || cameFrom.has(next)) continue;
+        cameFrom.set(next, queue[i]);
+        queue.push(next);
+      }
+    }
+    if (!cameFrom.has(goal)) return null;
+    const path = [];
+    for (let point = goal; point !== -1; point = cameFrom.get(point)) {
+      path.unshift([point % width, Math.floor(point / width)]);
+      used[point] = 1;
+    }
+    paths.push(path);
+  }
+
+  // Then make them wander: push stretches of them out sideways, wherever there is room.
+  const pick = (count) => Math.floor(random() * count);
+  for (let round = 0; round < 14; round++) {
+    for (const path of paths) {
+      for (let tries = Math.ceil(path.length / 6); tries > 0; tries--) {
+        const start = pick(path.length - 1);
+        const length = 1 + pick(5);
+        const end = start + length;
+        if (end >= path.length) continue;
+        const [x1, y1] = path[start];
+        const [x2, y2] = path[end];
+        if (Math.abs(x1 - x2) + Math.abs(y1 - y2) !== length || (x1 !== x2 && y1 !== y2)) continue;
+        const [dx, dy] = [(x2 - x1) / length, (y2 - y1) / length];
+        const side = random() < 0.5 ? 1 : -1;
+        const depth = 1 + pick(4);
+        const place = (along, out) => [x1 + dx * along - dy * side * out, y1 + dy * along + dx * side * out];
+        let hasRoom = true;
+        for (let along = 0; along <= length && hasRoom; along++) {
+          for (let out = 1; out <= depth && hasRoom; out++) hasRoom = isOpen(...place(along, out));
+        }
+        // Going out and back, or along at the far side, must not climb where that is not allowed.
+        const climbs = dx ? [x1, x2] : [place(0, depth)[0]];
+        if (!hasRoom || !climbs.every(canClimb)) continue;
+        const detour = [];
+        for (let out = 1; out < depth; out++) detour.push(place(0, out));
+        for (let along = 0; along <= length; along++) detour.push(place(along, depth));
+        for (let out = depth - 1; out > 0; out--) detour.push(place(length, out));
+        for (const [x, y] of path.splice(start + 1, length - 1, ...detour)) used[at(x, y)] = 0;
+        for (const [x, y] of detour) used[at(x, y)] = 1;
+      }
+    }
+  }
+  return paths.map((path, i) => {
+    const { from, to } = links[i];
+    return tidyPath([from.slice(0, 2), ...path, to.slice(0, 2)]);
+  });
 }
 
 // The scanner puzzle: find the box that holds the wanted crystal, seeing only flat outlines of it.
@@ -354,6 +387,6 @@ function createScannerPuzzle({ boxes, chunks, sharedViews }, random) {
 if (typeof module !== 'undefined') {
   module.exports = {
     createRandom, shuffle, permutations, createMatchPuzzle, createRoutePuzzle, traceRoute, createScannerPuzzle, crystalViews,
-    createWindingPath,
+    createWiring,
   };
 }

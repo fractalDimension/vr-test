@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const {
   createRandom, permutations, createMatchPuzzle, createRoutePuzzle, traceRoute, createScannerPuzzle, crystalViews,
-  createWindingPath,
+  createWiring,
 } = require('../puzzles.js');
 
 for (const count of [3, 4, 5, 6]) {
@@ -60,27 +60,34 @@ for (const settings of [{ boxes: 3, chunks: 0 }, { boxes: 4, chunks: 5, sharedVi
   });
 }
 
-test('winding paths bend often, stay in their patch and never touch themselves', () => {
-  const pitch = 0.17;
-  for (let seed = 1; seed <= 500; seed++) {
+test('winding channels join their ends, avoid what is in the way and never touch', () => {
+  let made = 0;
+  for (let seed = 1; seed <= 300; seed++) {
     const random = createRandom(seed);
-    const length = 0.5 + random() * 6;
-    const points = createWindingPath({
-      from: [0, 1.1], to: [length, 1.1], low: 0.9, high: 1.28, pitch, canCross: (u) => Math.abs(u - 1) > 0.2,
-    }, random);
-    assert.deepEqual(points[0], [0, 1.1]);
-    assert.deepEqual(points[points.length - 1], [length, 1.1]);
-    if (length > 2) assert.ok(points.length > 6, `seed ${seed} hardly winds`);
-    const runs = points.slice(1).map((to, i) => {
-      const from = points[i];
-      assert.ok(from[0] === to[0] || from[1] === to[1], 'runs are level or upright');
-      assert.ok(to[1] >= 0.9 && to[1] <= 1.28);
-      if (from[0] === to[0]) assert.ok(Math.abs(to[0] - 1) > 0.2);
-      return [0, 1].map((axis) => [Math.min(from[axis], to[axis]), Math.max(from[axis], to[axis])]);
+    const isFree = (x, y) => !(x > 10 && x < 20 && y > 5 && y < 12);
+    const canClimb = (x) => x !== 25;
+    const links = [2, 9, 15].map((y) => ({ from: [0, y, 1, 0], to: [39, y + Math.floor(random() * 3), -1, 0] }));
+    const paths = createWiring({ width: 40, height: 20, isFree, canClimb, links }, random);
+    if (!paths) continue;
+    made++;
+    const used = new Set();
+    paths.forEach((points, i) => {
+      assert.deepEqual(points[0], links[i].from.slice(0, 2));
+      assert.deepEqual(points[points.length - 1], links[i].to.slice(0, 2));
+      for (let k = 1; k < points.length; k++) {
+        const [[x1, y1], [x2, y2]] = [points[k - 1], points[k]];
+        assert.ok((x1 === x2) !== (y1 === y2), 'runs are level or upright');
+        if (x1 === x2) assert.ok(canClimb(x1), `seed ${seed} climbs where it may not`);
+        const length = Math.abs(x1 - x2) + Math.abs(y1 - y2);
+        for (let step = k === 1 ? 0 : 1; step <= length; step++) {
+          const point = [x1 + Math.sign(x2 - x1) * step, y1 + Math.sign(y2 - y1) * step];
+          assert.ok(isFree(...point), `seed ${seed} runs into something`);
+          assert.ok(!used.has(`${point}`), `seed ${seed} crosses at ${point}`);
+          used.add(`${point}`);
+        }
+      }
     });
-    runs.forEach((a, i) => runs.slice(i + 2).forEach((b) => {
-      const gap = Math.max(...[0, 1].map((axis) => Math.max(a[axis][0], b[axis][0]) - Math.min(a[axis][1], b[axis][1])));
-      assert.ok(gap >= pitch - 1e-6, `seed ${seed} comes within ${gap} of itself`);
-    }));
+    assert.ok(paths.some((points) => points.length > 8), `seed ${seed} hardly winds`);
   }
+  assert.ok(made > 250, `only ${made} of 300 found a way through`);
 });
