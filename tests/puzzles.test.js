@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const {
   createRandom, permutations, createMatchPuzzle, createRoutePuzzle, traceRoute, createScannerPuzzle, crystalViews,
-  createWiring, createShutdownPuzzle, createJudge,
+  createWiring, createShutdownPuzzle, createPistonsPuzzle, pistonAt, createJudge,
 } = require('../puzzles.js');
 
 for (const count of [3, 4, 5, 6]) {
@@ -144,6 +144,47 @@ for (const [level, settings] of Object.entries(SHUTDOWN)) {
         });
         judge.tick((notes[notes.length - 1].beat + 1) * 0.5);
         assert.ok(judge.done);
+      });
+    }
+  });
+}
+
+const PISTONS = {
+  easy: [{ count: 2, taps: 2, loops: 3 }, { count: 3, taps: 3, rests: 1, loops: 3 }],
+  medium: [
+    { count: 2, taps: 4, rests: 1, loops: 2 }, { count: 3, taps: 4, rests: 1, loops: 3 },
+    { count: 4, taps: 6, rests: 1, doubles: 1, loops: 2 },
+  ],
+  hard: [
+    { count: 2, taps: 4, rests: 1, doubles: 1, loops: 2 }, { count: 3, taps: 6, rests: 1, doubles: 1, loops: 2 },
+    { count: 4, taps: 7, rests: 1, doubles: 2, loops: 2 },
+  ],
+};
+
+for (const [level, stages] of Object.entries(PISTONS)) {
+  test(`${level} pistons reach the ring exactly when they have to be hit`, () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      createPistonsPuzzle({ stages }, createRandom(seed)).forEach(({ pistons, strokes, notes }, i) => {
+        const { count, taps, rests = 0, doubles = 0, loops } = stages[i];
+        assert.strictEqual(new Set(pistons).size, count);
+        assert.ok(pistons.includes(1) && pistons.includes(2), 'one for each hand');
+        assert.deepStrictEqual([...new Set(strokes.map(({ piston }) => piston))].sort(), pistons);
+        assert.strictEqual(notes.length, (taps + doubles) * loops);
+        // The pattern repeats.
+        strokes.slice(taps).forEach((stroke, k) => {
+          assert.deepStrictEqual({ ...stroke, beat: stroke.beat - taps - rests }, strokes[k]);
+        });
+        notes.forEach((note, k) => {
+          const piston = note.panel * 2 + note.button;
+          if (k) assert.ok(note.beat - notes[k - 1].beat >= 0.5);
+          // The first cap is at the ring, or the second one, half a beat's rise below it.
+          const { height, double } = pistonAt(strokes, piston, note.beat);
+          const second = k > 0 && note.beat % 1 === 0.5;
+          assert.ok(Math.abs(height - (second ? 1 + 0.5 / 1.5 : 1)) < 1e-9, `seed ${seed} is at ${height}`);
+          if (second) assert.ok(double);
+        });
+        // Between strokes each comes all the way down.
+        for (let k = 1; k < strokes.length; k++) assert.notStrictEqual(strokes[k].piston, strokes[k - 1].piston);
       });
     }
   });

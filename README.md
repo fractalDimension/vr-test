@@ -20,13 +20,16 @@ Each playthrough picks one of these at random.
 
 ### Engine room
 
-The room is a ring around a floating crystal, held in a force field and fed by tendrils of energy from the ceiling. The consoles stand around it. Its puzzles follow one beat, which you hear, and see in the lamps, the strips along the wall and the crystal. More puzzles will follow this one. Each will rise out of a hatch in the floor once the one before it is solved.
+The room is a ring around a floating crystal, held in a force field and fed by tendrils of energy from the ceiling. The consoles stand around it. Its puzzles follow one beat, which you hear, and see in the lamps, the strips along the wall and the crystal. They come one after another: each rises out of a hatch in the floor once the one before it is solved. Another will follow these two.
 
-- **Shutdown:** press the blue start button. Pictures of the buttons on your controller, or of keys on a laptop, fall down the screens: the left console is for the left hand and the right one for the right hand. RT and LT are the triggers, and RG and LG the grips. Press each as it reaches the line at the bottom, and keep it down while a bar follows it. The first stage is for the right hand, the second for the left, and the third for both. Later stages also have quick doubles and bars. A mistake restarts the stage, or on hard the whole puzzle. Each finished stage cuts off some of the tendrils, until the crystal goes dark. While it runs, those buttons and keys do nothing else. Walk away, or press R on a laptop, to stop.
+- **Shutdown:** press the blue start button. Pictures of the buttons on your controller, or of keys on a laptop, fall down the screens: the left console is for the left hand and the right one for the right hand. RT and LT are the triggers, and RG and LG the grips. Press each as it reaches the line at the bottom, and keep it down while a bar follows it. The first stage is for the right hand, the second for the left, and the third for both. Later stages also have quick doubles and bars.
+- **Pistons:** four pistons, two for each hand, pump in a pattern that comes round again and again. Press a piston's button as its cap reaches the ring. Two caps on one piston need two quick presses. The first stage uses two pistons, then three and four. On easy it ends at three.
+
+A mistake restarts the stage, or on hard the whole puzzle, but never the puzzles before it. Each finished stage cuts off some of the tendrils, until the crystal goes dark after the last one. While a puzzle runs, its buttons and keys do nothing else. Walk away, or press R on a laptop, to stop.
 
 The game learns how late your presses arrive, up to 0.15 seconds, and makes up for it.
 
-Add `?shipment=1234` to the address to replay the puzzle with that number, shown in the corner of the screen. Add `?puzzle=cargo`, `power` or `scanner` to choose the type, `?difficulty=easy`, `medium` or `hard`, and `?room=engine` to start in the engine room. Join several with `&`.
+Add `?shipment=1234` to the address to replay the puzzle with that number, shown in the corner of the screen. Add `?puzzle=cargo`, `power` or `scanner` to choose the type, `?difficulty=easy`, `medium` or `hard`, and `?room=engine` to start in the engine room, or `?room=pistons` at its second puzzle. Join several with `&`.
 
 ## Try it on a laptop
 
