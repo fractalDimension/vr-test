@@ -29,6 +29,7 @@ canvas { position: fixed; top: 0; left: 0; display: block; }
 h1 { margin: 0; font-size: 28px; line-height: 1.2; }
 h2 { margin: 0 0 8px; font-size: 16px; }
 p { margin: 8px 0; }
+#version { margin: 2px 0 0; color: #c9d3e3; font-size: 14px; }
 
 .buttons { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0 8px; }
 
