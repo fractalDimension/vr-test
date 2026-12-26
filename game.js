@@ -693,27 +693,6 @@ function drawCross(ctx, x, y, size) {
   ctx.lineCap = 'butt';
 }
 
-// Crates standing in a row. A gap in the list is a stretch of any length.
-// Returns where the row ends.
-function drawRow(ctx, row, x, middle, color) {
-  const { crate } = RULE;
-  let end = x;
-  for (const cargo of row) {
-    if (cargo) {
-      drawCrate(ctx, cargo, end, middle - crate / 2, crate);
-      end += crate;
-    } else {
-      ctx.fillStyle = COLORS.text;
-      for (let i = 0; i < 3; i++) ctx.fillRect(end + 10 + i * 14, middle - 3, 7, 7);
-      end += 55;
-    }
-  }
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 5;
-  ctx.strokeRect(x - 5, middle - crate / 2 - 5, end - x + 10, crate + 10);
-  return end;
-}
-
 function drawRule(ctx, { kind, items, pads }, cargo, count, x, y) {
   const middle = y + RULE.height / 2;
   const [a, b] = items.map((item) => cargo[item]);
@@ -741,25 +720,27 @@ function drawRule(ctx, { kind, items, pads }, cargo, count, x, y) {
     return;
   }
 
-  // Two crates, and the two ways that they may or may not stand.
-  const examples = {
-    next: [[a, b], [b, a]],
-    apart: [[a, b], [b, a]],
-    left: [[a, b], [a, null, b]],
-  }[kind];
-  const allowed = kind !== 'apart';
-  let from = left;
-  examples.forEach((row, i) => {
-    if (i) {
-      ctx.strokeStyle = COLORS.quiet;
-      ctx.lineWidth = 5;
-      ctx.stroke(new Path2D(`M${from + 20} ${middle + 26}l16 -52`));
-      from += 56;
-    }
-    const end = drawRow(ctx, row, from, middle, allowed ? COLORS.green : COLORS.red);
-    if (!allowed) drawCross(ctx, (from + end) / 2, middle, 13);
-    from = end;
-  });
+  const { crate } = RULE;
+  ctx.lineWidth = 5;
+  if (kind === 'left') {
+    // The first crate, a long arrow to the right, then the second crate.
+    const length = 170;
+    drawCrate(ctx, a, left, middle - crate / 2, crate);
+    drawCrate(ctx, b, left + crate + length, middle - crate / 2, crate);
+    ctx.strokeStyle = COLORS.text;
+    ctx.stroke(new Path2D(`M${left + crate + 16} ${middle}h${length - 34}m-15 -15l15 15l-15 15`));
+    return;
+  }
+
+  // Two crates side by side, with an arrow above to say that they can swap places.
+  const top = y + 38;
+  drawCrate(ctx, a, left, top, crate);
+  drawCrate(ctx, b, left + crate, top, crate);
+  ctx.strokeStyle = COLORS.text;
+  ctx.stroke(new Path2D(`M${left + 34} ${y + 17}h${2 * crate - 68}m-9 -9l9 9l-9 9M${left + 43} ${y + 8}l-9 9l9 9`));
+  ctx.strokeStyle = kind === 'next' ? COLORS.green : COLORS.red;
+  ctx.strokeRect(left - 5, top - 5, 2 * crate + 10, crate + 10);
+  if (kind === 'apart') drawCross(ctx, left + crate, top + crate / 2, 16);
 }
 
 const cargoPuzzle = {

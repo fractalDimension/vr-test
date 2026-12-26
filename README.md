@@ -8,8 +8,8 @@ Each playthrough picks one of these at random and makes a new version that can a
 
 - **Cargo clues:** symbols show what is in each crate, and picture rules on the screen say which pad each one goes on. There is exactly one answer.
   - A crate, an arrow and the pads: it goes on a green pad, or not on the crossed out one.
-  - Two crates touching, both ways round, in green: they are next to each other. Crossed out in red: they are not.
-  - Two crates touching, or with dots between them: the first is somewhere to the left of the second.
+  - Two crates side by side under a two-way arrow, in green: they are next to each other, either way round. Crossed out in red: they are not.
+  - A long arrow from one crate to another: the first is somewhere to the left of the second.
 - **Power routing:** power channels wind between tiles all around the room. Walk up to the tiles and turn them to join up a line from the generator to the door.
 - **Crystal scanner:** a hologram in the middle of the room shows a crystal, and one of the boxes holds it. The scanner paints the flat outline of what is inside on the side you point at, and it soon fades. One side is never enough to be sure, so walk around the boxes. Then put the right one on the loading pad.
 
