@@ -43,7 +43,7 @@ VR itself needs an `https://` address, such as the GitHub Pages site.
 |---|---|---|
 | Look | Mouse | Your head |
 | Move | W A S D, Shift to run | Left stick |
-| Turn | Mouse, or Q and E | Right stick, in steps |
+| Turn | Mouse, or Q and E | Right stick |
 | Scan a box | Click it | Right trigger |
 | Walk around a box | Q and E | Walk, or left stick |
 | Pick up a crate | Click it | Hold grip or trigger |

@@ -71,9 +71,10 @@ const LEVELS = {
 };
 const CRATE_SIZE = 0.32;      // metres
 const EYE_HEIGHT = 1.6;       // metres, laptop mode only (the headset knows your real height)
+const VR_LIFT = 0.15;         // metres added to your real height in a headset
 const WALK_SPEED = 2.2;       // metres per second
 const RUN_SPEED = 4;
-const SNAP_TURN = Math.PI / 6;
+const TURN_SPEED = 2;         // radians per second in a headset, with the stick pushed all the way
 const REACH = 7;              // how far away a scanned box can be grabbed, or a pad used on a laptop
 const CRATE_REACH = 2.6;      // the same for the crates and notepad you have to search for
 const BUTTON_REACH = 2.6;     // the same for the button beside the door
@@ -2344,7 +2345,8 @@ function updateShadows() {
 
 // ---------------------------------------------------------------- player
 
-// The rig is the player's feet. Its turn is the body's direction in both modes.
+// The rig is the player's feet, or in a headset a little above them (VR_LIFT).
+// Its turn is the body's direction in both modes.
 const rig = new THREE.Group();
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 100);
 rig.add(camera);
@@ -2364,7 +2366,7 @@ function headPosition(target) {
 
 function moveToStart() {
   const { start } = game.room === 'engine' ? engineRoom : game.type;
-  rig.position.set(start.x, 0, start.z);
+  rig.position.set(start.x, renderer.xr.isPresenting ? VR_LIFT : 0, start.z);
   Object.assign(lastFree, { x: start.x, z: start.z });
   const { yaw = 0 } = start;
   rig.rotation.y = yaw;
@@ -2414,7 +2416,8 @@ function movePlayer(right, forward, distance) {
   if (stuck ? isBack(head.z, dz, lastFree.z) : !isBlocked(head.x, head.z + dz)) rig.position.z += dz;
 }
 
-function snapTurn(angle) {
+// Turns around the head, so that the view does not swing sideways.
+function turnPlayer(angle) {
   const before = headPosition(new THREE.Vector3());
   rig.rotation.y += angle;
   const after = headPosition(new THREE.Vector3());
@@ -2788,7 +2791,7 @@ const hands = [0, 1].map((index) => {
   space.add(body, tip, line);
 
   const hand = createHolder(space, new THREE.Vector3(0, 0, -0.2), 0.1);
-  Object.assign(hand, { body, line, source: null, turned: false, resetPressed: false, reading: false, newGameHeld: 0, buttons: new Set() });
+  Object.assign(hand, { body, line, source: null, resetPressed: false, reading: false, newGameHeld: 0, buttons: new Set() });
   // For the two buttons above the stick: whether each is down, and whether a puzzle used that press.
   Object.assign(hand, { wasDown: [false, false], taken: [false, false] });
 
@@ -2832,7 +2835,8 @@ function vibrate(hand) {
   if (actuator && actuator.pulse) actuator.pulse(0.4, 40);
 }
 
-const deadZone = (value) => (Math.abs(value) < 0.15 ? 0 : value);
+const DEAD_ZONE = 0.15;
+const deadZone = (value) => (Math.abs(value) < DEAD_ZONE ? 0 : value);
 
 function updateHeadset(dt) {
   for (const hand of hands) {
@@ -2843,11 +2847,9 @@ function updateHeadset(dt) {
     const y = deadZone(gamepad.axes[3] || 0);
     if (hand.source.handedness === 'left') {
       if (x || y) movePlayer(x, -y, WALK_SPEED * dt);
-    } else if (Math.abs(x) > 0.6) {
-      if (!hand.turned) snapTurn(-Math.sign(x) * SNAP_TURN);
-      hand.turned = true;
-    } else if (Math.abs(x) < 0.3) {
-      hand.turned = false;
+    } else if (x) {
+      // Starts from zero at the edge of the dead zone, so that a light push turns slowly.
+      turnPlayer(-Math.sign(x) * (Math.abs(x) - DEAD_ZONE) / (1 - DEAD_ZONE) * TURN_SPEED * dt);
     }
     const [lowerDown, upperDown] = [4, 5].map((i) => Boolean(gamepad.buttons[i] && gamepad.buttons[i].pressed));
     // A running puzzle takes these buttons for itself.
@@ -2905,6 +2907,7 @@ vrButton.addEventListener('click', async () => {
 renderer.xr.addEventListener('sessionstart', () => {
   release(laptopHolder, new THREE.Vector3());
   laptopHolder.target = null;
+  rig.position.y = VR_LIFT;
 });
 
 renderer.xr.addEventListener('sessionend', () => {
@@ -2913,6 +2916,7 @@ renderer.xr.addEventListener('sessionend', () => {
     release(hand, new THREE.Vector3());
     hand.target = null;
   }
+  rig.position.y = 0;
   placeLaptopCamera();
   resizeView();
   showMenu();
