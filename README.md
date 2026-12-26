@@ -2,9 +2,14 @@
 
 A WebXR escape room built with [three.js](https://threejs.org), for a VR headset's browser or a laptop with mouse and keyboard. You start locked in the cargo bay. Solve its puzzle and the engine room door opens, with a green light above it. The engine room and the bridge are not built yet.
 
-## The puzzle
+## The puzzles
 
-The screen lists clues about which crate goes on which pad. Every playthrough makes new clues, and each puzzle is checked to have exactly one answer. Set `PAD_COUNT` at the top of `game.js` (3 to 6) to change the difficulty. Add `?shipment=1234` to the address to replay the puzzle with that number, shown in the corner of the screen.
+Each playthrough picks one of these at random and makes a new version that can always be solved.
+
+- **Cargo clues:** the screen lists clues about which crate goes on which pad. There is exactly one answer. `PAD_COUNT` at the top of `game.js` (3 to 6) sets the difficulty.
+- **Power routing:** turn the tiles to join up a line from the generator to the door. `ROUTE_SIZE` at the top of `game.js` sets the difficulty.
+
+Add `?shipment=1234` to the address to replay the puzzle with that number, shown in the corner of the screen. Add `?puzzle=cargo` or `?puzzle=power` to choose the type.
 
 ## Try it on a laptop
 
@@ -21,8 +26,9 @@ VR itself needs an `https://` address, such as the GitHub Pages site.
 | Turn | Mouse | Right stick, in steps |
 | Pick up a crate | Click it | Hold grip or trigger |
 | Place it | Look at a pad and click | Let go over a pad |
+| Turn a tile | Click it | Point and pull the trigger |
 | Throw | Right-click or F | Let go while swinging |
-| Put the crates back | R | A or X |
+| Put everything back | R | A or X |
 | New puzzle | N | Hold B or Y for a second |
 
 ## Files
