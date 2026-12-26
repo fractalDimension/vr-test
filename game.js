@@ -24,7 +24,7 @@ const LEVELS = {
   hard: {
     name: 'Hard',
     cargo: { pads: 6, exactClues: 0, hidden: true },
-    power: { columns: [1.3, 5.4, 6.6, 8.9, 10.2, 11.5, 12.8, 14.1, 15.4, 16.5, 18.9, 24.65], rows: 4 },
+    power: { columns: [1.3, 5.5, 6.6, 8.7, 9.8, 10.9, 12, 13.1, 14.2, 15.3, 16.4, 18.4, 19.5, 24.65], rows: 3 },
     scanner: { boxes: 5, chunks: 6, sharedViews: 2 },
   },
 };
@@ -1133,17 +1133,20 @@ for (const track of TRACKS) {
 const [RIGHT_WALL, BACK_WALL, LEFT_WALL, WALL_AHEAD] = TRACKS.map(({ start }) => start);
 
 const CHANNEL = {
-  width: 0.1,
-  pitch: 0.17,                       // from the middle of one run to the middle of the next
+  width: 0.09,
+  pitch: 0.15,                       // from the middle of one run to the middle of the next
   lowest: 0.36,                      // height of the lowest run, just above the skirting
-  top: 19,                           // the highest run, counted in pitches from the lowest
+  // The highest run and the middle of the highest tile, counted in pitches from the lowest run.
+  // Kept low, at 2.3 and 2 metres, because looking up for long hurts your neck.
+  top: 13,
+  topTile: 11,
 };
 
 const POWER = {
   reach: 2.6,                        // metres; you have to walk to a tile to turn it
-  generator: { x: ROOM.x - 0.55, z: -ROOM.z + 0.5 },
+  generator: { x: ROOM.x - 0.55, z: -ROOM.z + CHANNEL.pitch * 3 },
   // Where the generator and the door meet the channels, counted in pitches along and up the wall.
-  outlet: [3, 2],
+  outlet: [3, 3],
   socket: [Math.floor((WALL_AHEAD + ROOM.x + DOOR.x - DOOR.width / 2 - 0.32) / CHANNEL.pitch), 3],
   tile: CHANNEL.pitch * 2,
 };
@@ -1297,7 +1300,7 @@ const wallPoint = ([x, y]) => [x * CHANNEL.pitch, CHANNEL.lowest + y * CHANNEL.p
 // Finds a spot for every tile, then a winding path for every pair of neighbours, from the
 // generator and to the door. The tiles of a row or a column are neighbours, but do not line up.
 function layOutPower({ columns, rows }, startRow, endRow, random) {
-  const { pitch, width, top } = CHANNEL;
+  const { pitch, width, top, topTile } = CHANNEL;
   const pick = (count) => Math.floor(random() * count);
   const clearOf = (list, size) => (x) => list.every((other) => Math.abs(x * pitch - other) > size);
   const corners = TRACKS.map(({ start }) => start);
@@ -1316,8 +1319,8 @@ function layOutPower({ columns, rows }, startRow, endRow, random) {
   for (;;) {
     // Tiles are three points wide. Those in a column keep their order and at least one point between them.
     const heights = columns.map(() => {
-      const slack = top - 2 - 4 * (rows - 1);
-      return Array.from({ length: rows }, () => pick(slack + 1)).sort((a, b) => a - b).map((extra, row) => top - 1 - extra - 4 * row);
+      const slack = topTile - 1 - 4 * (rows - 1);
+      return Array.from({ length: rows }, () => pick(slack + 1)).sort((a, b) => a - b).map((extra, row) => topTile - extra - 4 * row);
     });
     const tiles = [];
     const taken = new Set();
