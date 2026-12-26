@@ -1,16 +1,17 @@
 'use strict';
-/* global THREE */
+/* global THREE, createRandom, shuffle, createMatchPuzzle */
 
 // ---------------------------------------------------------------- settings
 
+const PAD_COUNT = 4;          // cargo pads to fill, 3 to 6; more is harder
+const CRATE_SIZE = 0.32;      // metres
 const EYE_HEIGHT = 1.6;       // metres, laptop mode only (the headset knows your real height)
 const WALK_SPEED = 2.2;       // metres per second
 const RUN_SPEED = 4;
 const SNAP_TURN = Math.PI / 6;
-const WORLD_RADIUS = 9;       // how far the player can walk from the centre
-const REACH = 5;              // how far away an object can be grabbed
+const REACH = 7;              // how far away a crate can be grabbed, or a pad used on a laptop
 const GRAVITY = 9.8;
-const THROW_SPEED = 7;        // laptop mode; in VR it is your real hand speed
+const THROW_SPEED = 6;        // laptop mode; in VR it is your real hand speed
 const MOUSE_SENSITIVITY = 0.0022;
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -41,135 +42,499 @@ renderer.xr.enabled = true;
 document.body.prepend(renderer.domElement);
 const canvas = renderer.domElement;
 
-// ---------------------------------------------------------------- scene
+// ---------------------------------------------------------------- cargo bay
 
-const SKY = 0xf6c9a0;
+const ROOM = { x: 4.5, z: 4, height: 3.7 };            // half width, half depth, height
+const WALL = 2;                                         // thick, so nothing gets pushed out through a wall
+const DOOR = { x: 2.4, width: 1.6, height: 2.2 };       // in the wall ahead, at z = -ROOM.z
+const RACK = { x: -1.7, z: -ROOM.z + 0.4, height: 0.85, depth: 0.7, spacing: 0.6 };
+const TABLE = { z: 0, height: 0.7, spacing: 0.5 };
+const START_Z = 1.25;                                   // within arm's reach of the table
+
+const COLORS = {
+  background: '#0d1826', text: '#e8eef5', quiet: '#8fa3b8', amber: '#ffb454', green: '#4dff88', red: '#ff5a4d',
+};
+
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(SKY);
-scene.fog = new THREE.Fog(SKY, 12, 45);
-scene.add(new THREE.HemisphereLight(0xfff1dd, 0x6d7a5a, 2.2));
-const sun = new THREE.DirectionalLight(0xffe2b8, 2.2);
-sun.position.set(-4, 8, 5);
-scene.add(sun);
+scene.background = new THREE.Color(0x05080f);
+scene.add(new THREE.HemisphereLight(0xe4efff, 0x5a6472, 2.3));
+const lamp = new THREE.DirectionalLight(0xffffff, 1.3);
+lamp.position.set(2, 6, 4);
+scene.add(lamp);
 
 const material = (color) => new THREE.MeshLambertMaterial({ color });
 
-function addMesh(geometry, color, x, y, z) {
-  const mesh = new THREE.Mesh(geometry, material(color));
-  mesh.position.set(x, y, z);
-  scene.add(mesh);
-  return mesh;
-}
-
-// Ground, with a paved circle marking the area you can walk in.
-addMesh(new THREE.CircleGeometry(60, 48), 0x8fa66b, 0, -0.02, 0).rotation.x = -Math.PI / 2;
-addMesh(new THREE.CircleGeometry(WORLD_RADIUS + 0.4, 64), 0xd9c4a3, 0, 0, 0).rotation.x = -Math.PI / 2;
-const grid = new THREE.PolarGridHelper(WORLD_RADIUS + 0.4, 12, 6, 64, 0xb89f7a, 0xb89f7a);
-grid.position.y = 0.006;
-scene.add(grid);
-
-// Trees around the edge, drawn as two instanced meshes to stay cheap on the headset.
-{
-  const count = 26;
-  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.12, 0.18, 1, 6), material(0x7a5638), count);
-  const crowns = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 2.6, 7), material(0x4f7a55), count);
-  const matrix = new THREE.Matrix4();
-  for (let i = 0; i < count; i++) {
-    const angle = (i / count) * Math.PI * 2;
-    const distance = 13 + ((i * 7) % 5) * 1.7;
-    const size = 1 + ((i * 3) % 4) * 0.25;
-    const x = Math.sin(angle) * distance;
-    const z = Math.cos(angle) * distance;
-    matrix.makeScale(size, size, size).setPosition(x, size * 0.5, z);
-    trunks.setMatrixAt(i, matrix);
-    matrix.setPosition(x, size * 2.2, z);
-    crowns.setMatrixAt(i, matrix);
-  }
-  scene.add(trunks, crowns);
-}
-
-// Solid blocks: things you can put objects on and cannot walk through.
+// The room is made of plain boxes, all drawn in one go to stay cheap on the headset.
+// Solid boxes are things you can put objects on and cannot walk through.
+const boxes = [];
 const solids = [];
-function addSolid(x, z, width, height, depth, color) {
-  const mesh = addMesh(new THREE.BoxGeometry(width, height, depth), color, x, height / 2, z);
-  solids.push({ mesh, position: mesh.position, half: new THREE.Vector3(width / 2, height / 2, depth / 2) });
+function addBox(color, x, y, z, width, height, depth, solid = true) {
+  const box = { color, position: new THREE.Vector3(x, y, z), half: new THREE.Vector3(width, height, depth).divideScalar(2) };
+  boxes.push(box);
+  if (solid) solids.push(box);
 }
-addSolid(0, -1.6, 1.8, 0.8, 0.7, 0x9c6b45);
-addSolid(-3, -3.6, 0.7, 1.1, 0.7, 0x6f8fa8);
-addSolid(0, -5, 0.7, 1.5, 0.7, 0x6f8fa8);
-addSolid(3, -3.6, 0.7, 0.6, 0.7, 0x6f8fa8);
 
-// A sign with the VR controls, because the web page is not visible inside the headset.
+function buildRoom() {
+  const { x, z, height } = ROOM;
+  const wall = 0x8796a8;
+  const trim = 0x4c5b70;
+  const middle = height / 2;
+  const outerX = x + WALL / 2;
+  const outerZ = z + WALL / 2;
+  const farZ = -z - WALL * 1.5;
+  const doorLeft = DOOR.x - DOOR.width / 2;
+  const doorRight = DOOR.x + DOOR.width / 2;
+
+  addBox(0x5c6878, 0, -0.1, -WALL, x * 2, 0.2, z * 2 + WALL * 2, false);          // floor
+  addBox(0x65748a, 0, height + 0.5, -WALL, x * 2, 1, z * 2 + WALL * 2);           // ceiling
+  addBox(wall, -outerX, middle, 0, WALL, height, z * 2);
+  addBox(wall, outerX, middle, 0, WALL, height, z * 2);
+  addBox(wall, 0, middle, outerZ, x * 2, height, WALL);
+  // The wall ahead, with the doorway and a short passage behind it.
+  addBox(wall, (-x + doorLeft) / 2, middle, -outerZ, x + doorLeft, height, WALL);
+  addBox(wall, (x + doorRight) / 2, middle, -outerZ, x - doorRight, height, WALL);
+  addBox(wall, DOOR.x, (DOOR.height + height) / 2, -outerZ, DOOR.width, height - DOOR.height, WALL);
+  addBox(0x39465a, 0, middle, farZ, x * 2, height, WALL);
+
+  // Skirting, a coloured band, ribs and ceiling lights.
+  for (const side of [-1, 1]) {
+    addBox(trim, side * (x - 0.03), 0.15, 0, 0.06, 0.3, z * 2, false);
+    addBox(0xe08a3c, side * (x - 0.02), 1.1, 0, 0.04, 0.08, z * 2, false);
+    for (const at of [-3.2, 0.9, 3.2]) addBox(trim, side * (x - 0.08), middle, at, 0.16, height, 0.22, false);
+    addBox(new THREE.Color(14, 14, 14), side * 1.8, height - 0.03, 0, 0.35, 0.06, 5.5, false);
+  }
+  addBox(trim, (-x + doorLeft - 0.18) / 2, 0.15, -z + 0.03, x + doorLeft - 0.18, 0.3, 0.06, false);
+  // Door frame.
+  for (const side of [-1, 1]) {
+    addBox(0xe0a93c, DOOR.x + side * (DOOR.width / 2 + 0.09), DOOR.height / 2, -z + 0.05, 0.18, DOOR.height, 0.1, false);
+  }
+  addBox(0xe0a93c, DOOR.x, DOOR.height + 0.09, -z + 0.05, DOOR.width + 0.36, 0.18, 0.1, false);
+
+  // The rack with the cargo pads, and the table the crates start on.
+  const rackWidth = PAD_COUNT * RACK.spacing + 0.1;
+  addBox(0x3b4759, RACK.x, RACK.height / 2, RACK.z, rackWidth, RACK.height, RACK.depth);
+  addBox(0x6d7c90, 0, TABLE.height / 2, TABLE.z, PAD_COUNT * TABLE.spacing + 0.2, TABLE.height, 0.6);
+
+  // Big containers in the corners.
+  addBox(0x3f7f86, -3.6, 0.6, 3.1, 1.6, 1.2, 1.4);
+  addBox(0xa65f3d, -3.7, 1.65, 3.2, 1.2, 0.9, 1.1);
+  addBox(0xa65f3d, 3.6, 0.65, 3, 1.5, 1.3, 1.6);
+  addBox(0x5f6fa3, 3.8, 0.45, 1.5, 1, 0.9, 1);
+}
+buildRoom();
+
+const boxMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes.length);
+boxes.forEach(({ color, position, half }, i) => {
+  boxMesh.setMatrixAt(i, new THREE.Matrix4().makeScale(half.x * 2, half.y * 2, half.z * 2).setPosition(position));
+  boxMesh.setColorAt(i, new THREE.Color(color));
+});
+scene.add(boxMesh);
+
+// Floor panel lines.
 {
-  const sign = document.createElement('canvas');
-  sign.width = 1024;
-  sign.height = 512;
-  const ctx = sign.getContext('2d');
-  ctx.fillStyle = '#1d2b45';
-  ctx.fillRect(0, 0, 1024, 512);
-  ctx.fillStyle = '#ffb454';
-  ctx.font = '600 60px system-ui, sans-serif';
-  ctx.fillText('Headset controls', 60, 100);
-  ctx.fillStyle = '#f4f1ea';
-  ctx.font = '42px system-ui, sans-serif';
-  [
-    'Left stick: move',
-    'Right stick: turn',
-    'Hold grip or trigger: grab',
-    'Let go while swinging: throw',
-    'A or X: reset the objects',
-  ].forEach((line, i) => ctx.fillText(line, 60, 190 + i * 66));
-  const texture = new THREE.CanvasTexture(sign);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  const board = new THREE.Mesh(new THREE.PlaneGeometry(3, 1.5), new THREE.MeshBasicMaterial({ map: texture }));
-  board.position.set(0, 2.9, -7.5);
-  scene.add(board);
-  addMesh(new THREE.BoxGeometry(3.1, 1.6, 0.06), 0x7a5638, 0, 2.9, -7.54);
-  addMesh(new THREE.BoxGeometry(0.1, 2.2, 0.06), 0x7a5638, -1.2, 1.1, -7.54);
-  addMesh(new THREE.BoxGeometry(0.1, 2.2, 0.06), 0x7a5638, 1.2, 1.1, -7.54);
+  const points = [];
+  for (let x = -4; x <= 4; x++) points.push(x, 0, -ROOM.z, x, 0, ROOM.z);
+  for (let z = -3; z <= 3; z++) points.push(-ROOM.x, 0, z, ROOM.x, 0, z);
+  const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x475262 }));
+  lines.position.y = 0.004;
+  scene.add(lines);
 }
 
-// ---------------------------------------------------------------- objects you can grab
+// ---------------------------------------------------------------- signs and screens
+
+// A flat picture in the scene. Call draw() with a function that paints it.
+function addPanel(width, height, pixelsPerMetre) {
+  const picture = document.createElement('canvas');
+  picture.width = Math.round(width * pixelsPerMetre);
+  picture.height = Math.round(height * pixelsPerMetre);
+  const ctx = picture.getContext('2d');
+  const texture = new THREE.CanvasTexture(picture);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), new THREE.MeshBasicMaterial({ map: texture }));
+  scene.add(mesh);
+  const draw = (paint) => {
+    ctx.fillStyle = COLORS.background;
+    ctx.fillRect(0, 0, picture.width, picture.height);
+    paint(ctx, picture.width, picture.height);
+    texture.needsUpdate = true;
+  };
+  return { mesh, draw };
+}
+
+const font = (size, weight = 400) => `${weight} ${size}px system-ui, "Segoe UI", Roboto, sans-serif`;
+
+// Main screen above the rack.
+const screen = addPanel(3.2, 1.8, 320);
+screen.mesh.position.set(RACK.x, 2.4, -ROOM.z + 0.05);
+
+// Pad numbers along the front of the rack.
+{
+  const width = PAD_COUNT * RACK.spacing;
+  const strip = addPanel(width, 0.24, 400);
+  strip.mesh.position.set(RACK.x, RACK.height - 0.2, RACK.z + RACK.depth / 2 + 0.005);
+  strip.draw((ctx, w, h) => {
+    ctx.fillStyle = COLORS.text;
+    ctx.font = font(80, 700);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < PAD_COUNT; i++) ctx.fillText(i + 1, ((i + 0.5) / PAD_COUNT) * w, h / 2);
+  });
+}
+
+// VR controls, because the web page is not visible inside the headset.
+{
+  const sign = addPanel(2.2, 1.4, 320);
+  sign.mesh.position.set(ROOM.x - 0.05, 1.95, -1.1);
+  sign.mesh.rotation.y = -Math.PI / 2;
+  sign.draw((ctx) => {
+    ctx.fillStyle = COLORS.amber;
+    ctx.font = font(42, 600);
+    ctx.fillText('Headset controls', 36, 66);
+    ctx.fillStyle = COLORS.text;
+    ctx.font = font(32);
+    [
+      'Left stick: move',
+      'Right stick: turn',
+      'Hold grip or trigger: grab a crate',
+      'Let go over a pad: place it',
+      'A or X: put the crates back',
+      'Hold B or Y: new puzzle',
+    ].forEach((line, i) => ctx.fillText(line, 36, 132 + i * 54));
+  });
+}
+
+// A window onto space.
+{
+  const view = addPanel(2.4, 1.3, 256);
+  view.mesh.position.set(-ROOM.x + 0.05, 1.95, -1.15);
+  view.mesh.rotation.y = Math.PI / 2;
+  view.draw((ctx, w, h) => {
+    const random = createRandom(7);
+    ctx.fillStyle = '#04070f';
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 160; i++) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${0.3 + random() * 0.7})`;
+      ctx.fillRect(random() * w, random() * h, 2, 2);
+    }
+    const planet = ctx.createRadialGradient(w * 0.6, h * 0.75, 20, w * 0.7, h * 1.15, h * 0.85);
+    planet.addColorStop(0, '#8fd0e8');
+    planet.addColorStop(0.6, '#2f6f9f');
+    planet.addColorStop(1, '#0b1e38');
+    ctx.fillStyle = planet;
+    ctx.beginPath();
+    ctx.arc(w * 0.7, h * 1.15, h * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#4c5b70';
+    ctx.lineWidth = 24;
+    ctx.strokeRect(0, 0, w, h);
+  });
+}
+
+// End of the passage, until the next room exists.
+{
+  const notice = addPanel(1.3, 0.6, 320);
+  notice.mesh.position.set(DOOR.x, 1.5, -ROOM.z - WALL + 0.02);
+  notice.draw((ctx, w) => {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLORS.amber;
+    ctx.font = font(44, 600);
+    ctx.fillText('Engine room', w / 2, 84);
+    ctx.fillStyle = COLORS.text;
+    ctx.font = font(32);
+    ctx.fillText('Still being built', w / 2, 140);
+  });
+}
+
+// ---------------------------------------------------------------- engine room door
+
+const door = {
+  open: false,
+  slide: 0, // 0 is shut, 1 is fully open
+  // While shut, the whole passage counts as solid.
+  solid: {
+    position: new THREE.Vector3(DOOR.x, DOOR.height / 2, -ROOM.z - WALL / 2),
+    half: new THREE.Vector3(DOOR.width / 2, DOOR.height / 2, WALL / 2),
+  },
+  sign: addPanel(1.5, 0.3, 320),
+  light: new THREE.Mesh(new THREE.SphereGeometry(0.13, 20, 12), new THREE.MeshBasicMaterial()),
+};
+door.mesh = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, DOOR.height, 0.1), material(0xa9b8cc));
+{
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, 0.12, 0.11), material(0xe0a93c));
+  door.mesh.add(stripe);
+  door.mesh.position.set(DOOR.x, DOOR.height / 2, -ROOM.z - 0.08);
+  door.sign.mesh.position.set(DOOR.x, DOOR.height + 0.4, -ROOM.z + 0.03);
+  door.light.position.set(DOOR.x, DOOR.height + 0.8, -ROOM.z + 0.1);
+
+  // A soft glow around the light.
+  const picture = document.createElement('canvas');
+  picture.width = picture.height = 64;
+  const ctx = picture.getContext('2d');
+  const gradient = ctx.createRadialGradient(32, 32, 4, 32, 32, 32);
+  gradient.addColorStop(0, 'rgba(255, 255, 255, 0.8)');
+  gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 64, 64);
+  door.glow = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.1), new THREE.MeshBasicMaterial({
+    map: new THREE.CanvasTexture(picture), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  }));
+  door.glow.position.copy(door.light.position);
+  scene.add(door.mesh, door.light, door.glow);
+}
+
+function setDoorOpen(open) {
+  door.open = open;
+  const listed = solids.indexOf(door.solid);
+  if (open && listed >= 0) solids.splice(listed, 1);
+  if (!open && listed < 0) solids.push(door.solid);
+  const color = open ? COLORS.green : COLORS.red;
+  door.light.material.color.set(color);
+  door.glow.material.color.set(color);
+  door.sign.draw((ctx, w, h) => {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = color;
+    ctx.font = font(44, 600);
+    ctx.fillText(open ? 'Engine room: open' : 'Engine room: locked', w / 2, h / 2);
+  });
+}
+
+function updateDoor(dt) {
+  door.slide = THREE.MathUtils.clamp(door.slide + (door.open ? dt : -dt) / 1.2, 0, 1);
+  // It slides sideways into the wall.
+  door.mesh.position.x = DOOR.x + THREE.MathUtils.smoothstep(door.slide, 0, 1) * DOOR.width * 0.98;
+}
+
+// ---------------------------------------------------------------- sound
+
+let audio = null;
+
+// Browsers only allow sound after a click, so this runs from the start buttons.
+function startAudio() {
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!audio && AudioContext) audio = new AudioContext();
+  if (audio && audio.state === 'suspended') audio.resume().catch(() => {});
+}
+
+function playTones(frequencies, length, type = 'sine') {
+  if (!audio) return;
+  frequencies.forEach((frequency, i) => {
+    const start = audio.currentTime + i * length * 0.7;
+    const tone = audio.createOscillator();
+    const volume = audio.createGain();
+    tone.type = type;
+    tone.frequency.value = frequency;
+    volume.gain.setValueAtTime(0.12, start);
+    volume.gain.exponentialRampToValueAtTime(0.001, start + length);
+    tone.connect(volume).connect(audio.destination);
+    tone.start(start);
+    tone.stop(start + length);
+  });
+}
+
+// ---------------------------------------------------------------- crates and pads
+
+const CARGO = [
+  { name: 'Oxygen', color: '#7fc4ff' },
+  { name: 'Food', color: '#ffc24d' },
+  { name: 'Tools', color: '#ff8a70' },
+  { name: 'Seeds', color: '#8fdc7a' },
+  { name: 'Medicine', color: '#f2f2f2' },
+  { name: 'Fabric', color: '#d6a3ff' },
+  { name: 'Coolant', color: '#5fe0d0' },
+  { name: 'Mail', color: '#ffa3cf' },
+];
 
 const objects = [];
+const crateGeometry = new THREE.BoxGeometry(CRATE_SIZE, CRATE_SIZE, CRATE_SIZE);
 const shadowGeometry = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
 
-function addObject(shape, size, color, x, y, z) {
-  let geometry;
-  if (shape === 'box') geometry = new THREE.BoxGeometry(size, size, size);
-  if (shape === 'ball') geometry = new THREE.SphereGeometry(size / 2, 24, 16);
-  if (shape === 'can') geometry = new THREE.CylinderGeometry(size / 2, size / 2, size * 1.3, 24);
-  const mesh = addMesh(geometry, color, x, y, z);
+for (let i = 0; i < PAD_COUNT; i++) {
+  const label = document.createElement('canvas');
+  label.width = label.height = 256;
+  const texture = new THREE.CanvasTexture(label);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  const mesh = new THREE.Mesh(crateGeometry, new THREE.MeshLambertMaterial({ map: texture }));
   const shadow = new THREE.Mesh(shadowGeometry, new THREE.MeshBasicMaterial({
     color: 0x000000, transparent: true, opacity: 0.25, depthWrite: false,
   }));
-  scene.add(shadow);
+  scene.add(mesh, shadow);
   objects.push({
-    mesh, shadow, shape, size,
+    mesh, shadow, label, texture,
+    size: CRATE_SIZE,
     position: mesh.position,
     half: new THREE.Vector3(),       // half the size of its upright bounding box
     velocity: new THREE.Vector3(),
     spin: new THREE.Vector3(),
-    home: mesh.position.clone(),
-    holder: null,
+    home: new THREE.Vector3(),
+    holder: null,                    // the hand carrying it
+    pad: null,                       // the pad it sits on
   });
 }
 
-const TABLE_TOP = 0.8;
-addObject('box', 0.2, 0xd9534f, -0.6, TABLE_TOP + 0.1, -1.6);
-addObject('box', 0.16, 0xf0c044, -0.25, TABLE_TOP + 0.08, -1.55);
-addObject('ball', 0.18, 0x4f8fd9, 0.05, TABLE_TOP + 0.09, -1.6);
-addObject('can', 0.13, 0x5bb37a, 0.33, TABLE_TOP + 0.085, -1.6);
-addObject('box', 0.13, 0x9b6fc4, 0.62, TABLE_TOP + 0.065, -1.55);
+function paintCrate({ label, texture }, { name, color }) {
+  const ctx = label.getContext('2d');
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+  ctx.lineWidth = 16;
+  ctx.strokeRect(8, 8, 240, 240);
+  ctx.fillStyle = '#16202e';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = font(48, 700);
+  ctx.fillText(name, 128, 130);
+  texture.needsUpdate = true;
+}
+
+const pads = Array.from({ length: PAD_COUNT }, (_, i) => {
+  const x = RACK.x + (i - (PAD_COUNT - 1) / 2) * RACK.spacing;
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.02, 0.46), new THREE.MeshBasicMaterial());
+  plate.position.set(x, RACK.height + 0.01, RACK.z);
+  scene.add(plate);
+  const position = new THREE.Vector3(x, RACK.height + 0.02 + CRATE_SIZE / 2, RACK.z);
+  // The area that counts as pointing at this pad, including its number below.
+  const area = new THREE.Box3(
+    new THREE.Vector3(x - RACK.spacing / 2, RACK.height - 0.35, RACK.z - RACK.depth / 2),
+    new THREE.Vector3(x + RACK.spacing / 2, RACK.height + 0.5, RACK.z + RACK.depth / 2),
+  );
+  return { index: i, plate, position, area, object: null };
+});
+
+function clearPad(object) {
+  if (object.pad) object.pad.object = null;
+  object.pad = null;
+}
+
+function placeOnPad(object, pad) {
+  object.pad = pad;
+  pad.object = object;
+  object.position.copy(pad.position);
+  object.mesh.quaternion.identity();
+  object.velocity.set(0, 0, 0);
+  object.spin.set(0, 0, 0);
+  playTones([330], 0.12, 'triangle');
+  checkPuzzle();
+}
+
+function findNearbyPad(position) {
+  return pads.find((pad) => !pad.object
+    && Math.abs(position.x - pad.position.x) < RACK.spacing / 2
+    && Math.abs(position.y - pad.position.y) < 0.35
+    && Math.abs(position.z - pad.position.z) < RACK.depth / 2) || null;
+}
+
+function sendHome(object) {
+  object.position.copy(object.home);
+  object.mesh.quaternion.identity();
+  object.velocity.set(0, 0, 0);
+  object.spin.set(0, 0, 0);
+}
 
 function resetObjects() {
+  if (game.solved) return;
   for (const object of objects) {
     if (object.holder) object.holder.held = null;
     object.holder = null;
-    object.position.copy(object.home);
-    object.mesh.quaternion.identity();
-    object.velocity.set(0, 0, 0);
-    object.spin.set(0, 0, 0);
+    clearPad(object);
+    sendHome(object);
+  }
+  checkPuzzle();
+}
+
+// ---------------------------------------------------------------- the puzzle
+
+const game = { puzzle: null, cargo: [], number: 0, solved: false, full: false };
+
+function newGame(number = 1000 + Math.floor(Math.random() * 9000)) {
+  const random = createRandom(number);
+  game.number = number;
+  game.puzzle = createMatchPuzzle(PAD_COUNT, random);
+  game.cargo = shuffle(CARGO, random).slice(0, PAD_COUNT);
+  game.solved = false;
+  const places = shuffle(objects.map((_, i) => i), random);
+  objects.forEach((object, i) => {
+    paintCrate(object, game.cargo[i]);
+    object.home.set((places[i] - (PAD_COUNT - 1) / 2) * TABLE.spacing, TABLE.height + CRATE_SIZE / 2, TABLE.z);
+  });
+  setDoorOpen(false);
+  resetObjects();
+  moveToStart();
+}
+
+// Runs whenever a crate is put on a pad or taken off one.
+function checkPuzzle() {
+  if (game.solved) return;
+  game.full = objects.every((object) => object.pad);
+  if (game.full) {
+    const at = objects.map((object) => object.pad.index);
+    game.solved = game.puzzle.clues.every((clue) => clue.test(at));
+    if (game.solved) {
+      setDoorOpen(true);
+      playTones([523, 659, 784, 1047], 0.3);
+    } else {
+      playTones([180, 140], 0.3, 'sawtooth');
+    }
+  }
+  drawScreen();
+}
+
+function drawScreen() {
+  const at = objects.map((object) => (object.pad ? object.pad.index : -1));
+  screen.draw((ctx, w, h) => {
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = game.solved ? COLORS.green : COLORS.amber;
+    ctx.font = font(50, 600);
+    ctx.fillText(game.solved ? 'Cargo secured' : 'Load the rack to open the door', 48, 62);
+
+    game.puzzle.clues.forEach((clue, i) => {
+      const y = 146 + i * 58;
+      const broken = game.full && !clue.test(at);
+      ctx.font = font(40, 600);
+      ctx.fillStyle = broken ? COLORS.red : COLORS.quiet;
+      ctx.fillText(broken ? '✗' : '•', 50, y);
+      let x = 96;
+      for (const part of clue.text) {
+        const cargo = typeof part === 'number' ? game.cargo[part] : null;
+        ctx.font = font(40, cargo ? 700 : 400);
+        ctx.fillStyle = cargo ? cargo.color : COLORS.text;
+        const text = cargo ? cargo.name : part;
+        ctx.fillText(text, x, y);
+        x += ctx.measureText(text).width;
+      }
+    });
+
+    let status = 'One crate on each pad. Pad 1 is on the left.';
+    let color = COLORS.quiet;
+    if (game.solved) {
+      status = 'The engine room is open.';
+      color = COLORS.green;
+    } else if (game.full) {
+      status = 'Not right yet. Check the clues marked ✗.';
+      color = COLORS.red;
+    }
+    ctx.fillStyle = color;
+    ctx.font = font(34);
+    ctx.fillText(status, 48, h - 44);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = COLORS.quiet;
+    ctx.font = font(26);
+    ctx.fillText(`Shipment ${game.number}`, w - 40, h - 44);
+    ctx.textAlign = 'left';
+  });
+}
+
+function updatePads(holders) {
+  const aimed = holders.map((holder) => holder.held && findPad(holder));
+  for (const pad of pads) {
+    let color = 0x223044;
+    if (pad.object) color = game.full ? 0xff5a4d : 0xffb454;
+    if (aimed.includes(pad)) color = 0xffffff;
+    if (game.solved) color = 0x4dff88;
+    pad.plate.material.color.setHex(color);
   }
 }
 
@@ -181,44 +546,30 @@ const tmpM = new THREE.Matrix4();
 
 function updateHalfSize(object) {
   const r = object.size / 2;
-  if (object.shape === 'ball') {
-    object.half.set(r, r, r);
-    return;
-  }
   const e = tmpM.makeRotationFromQuaternion(object.mesh.quaternion).elements;
-  if (object.shape === 'box') {
-    object.half.set(
-      r * (Math.abs(e[0]) + Math.abs(e[4]) + Math.abs(e[8])),
-      r * (Math.abs(e[1]) + Math.abs(e[5]) + Math.abs(e[9])),
-      r * (Math.abs(e[2]) + Math.abs(e[6]) + Math.abs(e[10])),
-    );
-  } else {
-    // The can's long axis is its local Y axis, matrix elements 4 to 6.
-    const extent = (a) => Math.abs(a) * r * 1.3 + r * Math.sqrt(Math.max(0, 1 - a * a));
-    object.half.set(extent(e[4]), extent(e[5]), extent(e[6]));
-  }
+  object.half.set(
+    r * (Math.abs(e[0]) + Math.abs(e[4]) + Math.abs(e[8])),
+    r * (Math.abs(e[1]) + Math.abs(e[5]) + Math.abs(e[9])),
+    r * (Math.abs(e[2]) + Math.abs(e[6]) + Math.abs(e[10])),
+  );
 }
 
-// Turns a landed object the shortest way until it lies flat.
+// Turns a landed crate the shortest way until it lies flat.
 function settleRotation(object, dt) {
-  if (object.shape === 'ball') {
-    object.spin.set(object.velocity.z, 0, -object.velocity.x).divideScalar(object.size / 2);
-    return;
-  }
   object.spin.multiplyScalar(Math.exp(-10 * dt));
   const rotation = object.mesh.quaternion;
   let best = null;
-  const axes = object.shape === 'box' ? [[1, 0, 0], [0, 1, 0], [0, 0, 1]] : [[0, 1, 0]];
-  for (const axis of axes) {
+  for (const axis of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) {
     const direction = new THREE.Vector3(...axis).applyQuaternion(rotation);
     if (!best || Math.abs(direction.y) > Math.abs(best.y)) best = direction;
   }
-  const target = best.clone();
-  if (object.shape === 'can' && Math.abs(best.y) < 0.7) target.y = 0;
-  else target.set(0, Math.sign(best.y) || 1, 0);
-  tmpQ.setFromUnitVectors(best, target.normalize()).multiply(rotation);
+  const target = new THREE.Vector3(0, Math.sign(best.y) || 1, 0);
+  tmpQ.setFromUnitVectors(best, target).multiply(rotation);
   rotation.slerp(tmpQ, 1 - Math.exp(-14 * dt)).normalize();
 }
+
+// Held crates and crates on a pad stay put when others bump into them.
+const isFixed = (object) => Boolean(object.holder || object.pad);
 
 // Finds the shortest push that separates two upright boxes, or null if they do not touch.
 function findOverlap(a, b) {
@@ -235,8 +586,7 @@ function findOverlap(a, b) {
 function bounce(object, axis, side) {
   const speed = object.velocity[axis] * side;
   if (speed >= 0) return;
-  const bounciness = object.shape === 'ball' ? 0.6 : 0.25;
-  object.velocity[axis] = speed < -0.6 ? -object.velocity[axis] * bounciness : 0;
+  object.velocity[axis] = speed < -0.6 ? -object.velocity[axis] * 0.25 : 0;
 }
 
 function pushOutOfSolids(object) {
@@ -260,10 +610,10 @@ function collideObjects(a, b) {
   const overlap = findOverlap(a, b);
   if (!overlap) return;
   const { axis, depth, side } = overlap;
-  if (a.holder && b.holder) return;
-  if (a.holder || b.holder) {
-    const free = a.holder ? b : a;
-    const direction = a.holder ? -side : side;
+  if (isFixed(a) && isFixed(b)) return;
+  if (isFixed(a) || isFixed(b)) {
+    const free = isFixed(a) ? b : a;
+    const direction = isFixed(a) ? -side : side;
     free.position[axis] += depth * direction;
     bounce(free, axis, direction);
     if (axis === 'y' && direction > 0) free.landed = true;
@@ -286,7 +636,7 @@ function collideObjects(a, b) {
 function stepPhysics(dt) {
   for (const object of objects) {
     object.landed = false;
-    if (!object.holder) {
+    if (!isFixed(object)) {
       object.velocity.y -= GRAVITY * dt;
       object.position.addScaledVector(object.velocity, dt);
       const angle = object.spin.length() * dt;
@@ -301,20 +651,20 @@ function stepPhysics(dt) {
     for (let j = i + 1; j < objects.length; j++) collideObjects(objects[i], objects[j]);
   }
   for (const object of objects) {
-    if (object.holder) continue;
+    if (isFixed(object)) continue;
     if (pushOutOfSolids(object)) object.landed = true;
     if (object.landed) {
-      const friction = Math.exp(-(object.shape === 'ball' ? 0.8 : 7) * dt);
+      const friction = Math.exp(-7 * dt);
       object.velocity.x *= friction;
       object.velocity.z *= friction;
       settleRotation(object, dt);
     }
-    // Anything thrown out of sight comes back to the table.
-    if (Math.hypot(object.position.x, object.position.z) > 25) {
-      object.position.copy(object.home);
-      object.velocity.set(0, 0, 0);
-      object.spin.set(0, 0, 0);
-    }
+    const { x, y, z } = object.position;
+    const outside = Math.abs(x) > ROOM.x || z > ROOM.z || z < -ROOM.z - WALL || y > ROOM.height;
+    if (outside) sendHome(object);
+    // A crate let go or landing on a free pad settles into it.
+    const pad = object.velocity.length() < 2.5 && findNearbyPad(object.position);
+    if (pad) placeOnPad(object, pad);
   }
 }
 
@@ -340,9 +690,8 @@ function updateShadows() {
 const rig = new THREE.Group();
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 100);
 rig.add(camera);
-rig.position.z = -0.35; // within arm's reach of the table
 scene.add(rig);
-let pitch = -0.2;
+let pitch = 0;
 
 function placeLaptopCamera() {
   camera.position.set(0, EYE_HEIGHT, 0);
@@ -355,12 +704,32 @@ function headPosition(target) {
   return target.copy(camera.position).applyQuaternion(rig.quaternion).add(rig.position);
 }
 
+function moveToStart() {
+  rig.position.set(0, 0, START_Z);
+  rig.rotation.y = 0;
+  if (renderer.xr.isPresenting) {
+    // Put the head at the start and face the screen, wherever the player is in the real room.
+    const local = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    rig.rotation.y = Math.atan2(local.x, -local.z);
+    const head = headPosition(new THREE.Vector3());
+    rig.position.x -= head.x;
+    rig.position.z += START_Z - head.z;
+  } else {
+    pitch = -0.05;
+    camera.rotation.x = pitch;
+  }
+}
+
 function isBlocked(x, z) {
-  if (Math.hypot(x, z) > WORLD_RADIUS) return true;
+  if (Math.abs(x) > ROOM.x || z > ROOM.z || z < -ROOM.z - WALL) return true;
   const margin = 0.25;
-  return solids.some(({ position, half }) => Math.abs(x - position.x) < half.x + margin
+  // Solids above head height, such as the ceiling, are not in the way.
+  return solids.some(({ position, half }) => position.y - half.y < 2
+    && Math.abs(x - position.x) < half.x + margin
     && Math.abs(z - position.z) < half.z + margin);
 }
+
+const lastFree = { x: 0, z: START_Z }; // the last spot where the head was not inside something
 
 // Moves relative to where the player looks. Each axis is tried alone, so you slide along edges.
 function movePlayer(right, forward, distance) {
@@ -371,13 +740,16 @@ function movePlayer(right, forward, distance) {
   const dx = (direction.x * forward - direction.z * right) * distance;
   const dz = (direction.z * forward + direction.x * right) * distance;
   const head = headPosition(new THREE.Vector3());
-  // Walking around your real room can put you inside a block; the stick must still get you out.
+  // Walking around your real room can put your head inside a wall or block.
+  // The stick must still get you out, but only back the way you came.
   const stuck = isBlocked(head.x, head.z);
-  if (stuck || !isBlocked(head.x + dx, head.z)) {
+  if (!stuck) Object.assign(lastFree, { x: head.x, z: head.z });
+  const isBack = (from, change, free) => Math.abs(from + change - free) < Math.abs(from - free);
+  if (stuck ? isBack(head.x, dx, lastFree.x) : !isBlocked(head.x + dx, head.z)) {
     rig.position.x += dx;
     head.x += dx;
   }
-  if (stuck || !isBlocked(head.x, head.z + dz)) rig.position.z += dz;
+  if (stuck ? isBack(head.z, dz, lastFree.z) : !isBlocked(head.x, head.z + dz)) rig.position.z += dz;
 }
 
 function snapTurn(angle) {
@@ -405,9 +777,10 @@ function createHolder(space, restPosition, nearReach) {
 
 const raycaster = new THREE.Raycaster();
 raycaster.far = REACH;
-const rayTargets = [...objects, ...solids].map((item) => item.mesh);
+const rayTargets = [boxMesh, door.mesh, ...objects.map((object) => object.mesh)];
 
 function findTarget(holder) {
+  if (game.solved) return null; // the cargo is locked in
   const origin = new THREE.Vector3().setFromMatrixPosition(holder.space.matrixWorld);
   let nearest = null;
   let nearestGap = holder.nearReach;
@@ -425,6 +798,24 @@ function findTarget(holder) {
   return object && !object.holder ? { object, near: false } : null;
 }
 
+// The pad that a held crate would go onto if it were let go now.
+function findPad(holder) {
+  if (holder !== laptopHolder) return findNearbyPad(holder.held.position);
+  // On a laptop, just look at the pad.
+  raycaster.set(camera.getWorldPosition(new THREE.Vector3()), camera.getWorldDirection(new THREE.Vector3()));
+  let nearest = null;
+  let nearestDistance = REACH;
+  for (const pad of pads) {
+    const hit = raycaster.ray.intersectBox(pad.area, tmpV);
+    const distance = hit ? hit.distanceTo(raycaster.ray.origin) : Infinity;
+    if (distance < nearestDistance) {
+      nearest = pad;
+      nearestDistance = distance;
+    }
+  }
+  return nearest;
+}
+
 function grab(holder) {
   if (holder.held) return false;
   holder.space.updateWorldMatrix(true, false);
@@ -439,6 +830,10 @@ function grab(holder) {
   object.mesh.updateMatrixWorld();
   tmpM.copy(holder.space.matrixWorld).invert().multiply(object.mesh.matrixWorld);
   tmpM.decompose(holder.offsetPosition, holder.offsetRotation, new THREE.Vector3());
+  if (object.pad) {
+    clearPad(object);
+    checkPuzzle();
+  }
   return true;
 }
 
@@ -483,7 +878,7 @@ function updateHighlights(holders) {
 
 // ---------------------------------------------------------------- laptop controls
 
-const laptopHolder = createHolder(camera, new THREE.Vector3(0, -0.12, -1), 0);
+const laptopHolder = createHolder(camera, new THREE.Vector3(0.45, -0.38, -1), 0);
 const keys = new Set();
 let playing = false;
 let dragToLook = false;       // used when the browser does not let the page capture the mouse
@@ -506,8 +901,25 @@ function startLaptop() {
 }
 
 function toggleGrab() {
-  if (laptopHolder.held) release(laptopHolder, new THREE.Vector3());
-  else grab(laptopHolder);
+  const object = laptopHolder.held;
+  if (!object) {
+    grab(laptopHolder);
+    return;
+  }
+  const pad = findPad(laptopHolder);
+  if (pad && pad.object) {
+    // The pad is taken, so swap the two crates.
+    laptopHolder.held = null;
+    object.holder = null;
+    const other = pad.object;
+    clearPad(other);
+    other.holder = laptopHolder;
+    laptopHolder.held = other;
+    placeOnPad(object, pad);
+    return;
+  }
+  release(laptopHolder, new THREE.Vector3());
+  if (pad) placeOnPad(object, pad);
 }
 
 function throwHeld() {
@@ -523,6 +935,7 @@ function look(dx, dy) {
 
 playButton.addEventListener('click', () => {
   playButton.blur();
+  startAudio();
   if (!canvas.requestPointerLock) {
     dragToLook = true;
     startLaptop();
@@ -584,6 +997,7 @@ document.addEventListener('keydown', (event) => {
   if (event.code.startsWith('Arrow') || event.code === 'Space') event.preventDefault();
   if (event.repeat) return;
   if (event.code === 'KeyR') resetObjects();
+  if (event.code === 'KeyN') newGame();
   if (event.code === 'KeyF') throwHeld();
   if (event.code === 'Escape' && dragToLook) showMenu();
 });
@@ -617,8 +1031,8 @@ const hands = [0, 1].map((index) => {
   );
   space.add(body, tip, line);
 
-  const hand = createHolder(space, new THREE.Vector3(0, 0, -0.12), 0.1);
-  Object.assign(hand, { line, source: null, turned: false, resetPressed: false, buttons: new Set() });
+  const hand = createHolder(space, new THREE.Vector3(0, 0, -0.2), 0.1);
+  Object.assign(hand, { line, source: null, turned: false, resetPressed: false, newGameHeld: 0, buttons: new Set() });
 
   // The object stays held while either the grip or the trigger is down.
   const press = (button) => {
@@ -654,7 +1068,7 @@ function updateHeadset(dt) {
   for (const hand of hands) {
     const gamepad = hand.source && hand.source.gamepad;
     if (!gamepad) continue;
-    // Standard WebXR layout: axes 2 and 3 are the stick, button 4 is A or X.
+    // Standard WebXR layout: axes 2 and 3 are the stick, button 4 is A or X, button 5 is B or Y.
     const x = deadZone(gamepad.axes[2] || 0);
     const y = deadZone(gamepad.axes[3] || 0);
     if (hand.source.handedness === 'left') {
@@ -668,6 +1082,10 @@ function updateHeadset(dt) {
     const resetPressed = Boolean(gamepad.buttons[4] && gamepad.buttons[4].pressed);
     if (resetPressed && !hand.resetPressed) resetObjects();
     hand.resetPressed = resetPressed;
+    // A new puzzle needs a one second hold, so a stray press cannot lose your progress.
+    const wasHeld = hand.newGameHeld;
+    hand.newGameHeld = gamepad.buttons[5] && gamepad.buttons[5].pressed ? wasHeld + dt : 0;
+    if (wasHeld < 1 && hand.newGameHeld >= 1) newGame();
   }
 }
 
@@ -688,6 +1106,7 @@ function setUpVrButton() {
 
 vrButton.addEventListener('click', async () => {
   vrButton.disabled = true;
+  startAudio();
   try {
     const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
     await renderer.xr.setSession(session);
@@ -751,8 +1170,13 @@ function frame(milliseconds) {
       : REACH;
   }
   updateHighlights(holders);
+  updatePads(holders);
+  updateDoor(dt);
   updateShadows();
   renderer.render(scene, camera);
 }
 
+// Add ?shipment=1234 to the address to replay a particular puzzle.
+const requested = Number(new URLSearchParams(window.location.search).get('shipment'));
+newGame(Number.isInteger(requested) && requested > 0 ? requested : undefined);
 renderer.setAnimationLoop(frame);
