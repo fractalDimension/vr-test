@@ -1,6 +1,6 @@
 'use strict';
 /* global THREE, createRandom, shuffle, createMatchPuzzle, createRoutePuzzle, traceRoute,
-   createScannerPuzzle */
+   createScannerPuzzle, tileEdges, createWindingPath, tidyPath, LEFT, RIGHT */
 
 // ---------------------------------------------------------------- settings
 
@@ -11,21 +11,21 @@ const LEVELS = {
     cargo: { pads: 4, exactClues: 1 },              // 3 to 6 pads; an exact clue names the pad outright
     // Where the tiles go: distances clockwise along the walls from the right of the wall ahead,
     // then heights, all in metres. They keep clear of the window, the sign and the wall ribs.
-    power: { columns: [1.3, 5.6, 9.9, 13.1, 19.3, 23.9], rows: [3.05, 0.95, 0.45], tile: 0.34 },
+    power: { columns: [1.3, 5.6, 9.9, 13.1, 19.3, 23.9], rows: [3.15, 1.1, 0.53], tile: 0.34 },
     scanner: { boxes: 3, chunks: 0 },               // 3 to 5 boxes; no chunks means simple six-sided crystals
   },
   medium: {
     name: 'Medium',
     cargo: { pads: 5, exactClues: 1 },
-    power: { columns: [1.3, 4.4, 6.2, 9.8, 12.5, 15.2, 18.8, 20.4, 23.9], rows: [3.05, 0.95, 0.45], tile: 0.34 },
+    power: { columns: [1.3, 4.4, 6.2, 9.8, 12.5, 15.2, 18.4, 19.5, 23.9], rows: [3.15, 1.1, 0.53], tile: 0.34 },
     scanner: { boxes: 4, chunks: 5, sharedViews: 1 }, // sharedViews: outlines each decoy has in common
   },
   hard: {
     name: 'Hard',
     cargo: { pads: 6, exactClues: 0 },
     power: {
-      columns: [1.3, 4.4, 5.7, 6.7, 9.3, 11.4, 13.6, 15.7, 18.3, 19.3, 20.4, 23.9],
-      rows: [3.4, 2.95, 0.95, 0.45],
+      columns: [1.3, 4.4, 5.7, 6.7, 9.3, 11.4, 13.6, 15.7, 18.25, 19, 19.7, 23.9],
+      rows: [3.465, 3, 1.1, 0.53],
       tile: 0.32,
     },
     scanner: { boxes: 5, chunks: 6, sharedViews: 2 },
@@ -77,7 +77,7 @@ const WALL = 2;                                         // thick, so nothing get
 const DOOR = { x: 2.4, width: 1.6, height: 2.2 };       // in the wall ahead, at z = -ROOM.z
 const RACK = { x: -1.7, z: -ROOM.z + 0.4, height: 0.85, depth: 0.7, spacing: 0.6 };
 const TABLE = { z: 0, height: 0.7, spacing: 0.5 };
-const SPACE_WINDOW = { y: 1.95, z: -1.15, width: 3, height: 1.5 }; // the window, in the wall on the left
+const SPACE_WINDOW = { y: 2.05, z: -1.15, width: 3, height: 1.3 }; // the window, in the wall on the left
 
 const COLORS = {
   background: '#0d1826', text: '#e8eef5', quiet: '#8fa3b8', amber: '#ffb454', green: '#4dff88', red: '#ff5a4d',
@@ -357,8 +357,8 @@ const screen = addPanel(3.2, 1.8, 320);
 screen.mesh.position.set(RACK.x, 2.4, -ROOM.z + 0.05);
 
 // VR controls, because the web page is not visible inside the headset.
-const helpSign = addPanel(2.2, 1.4, 320);
-helpSign.mesh.position.set(ROOM.x - 0.05, 1.95, -1.1);
+const helpSign = addPanel(2.2, 1.3, 320);
+helpSign.mesh.position.set(ROOM.x - 0.05, 2.05, -1.1);
 helpSign.mesh.rotation.y = -Math.PI / 2;
 
 function drawHelpSign(lines) {
@@ -374,7 +374,7 @@ function drawHelpSign(lines) {
       'Right stick: turn',
       'A or X: put everything back',
       'Hold B or Y: new puzzle',
-    ].forEach((line, i) => ctx.fillText(line, 36, 126 + i * 49));
+    ].forEach((line, i) => ctx.fillText(line, 36, 118 + i * 46));
   });
 }
 
@@ -395,8 +395,21 @@ function drawHelpSign(lines) {
 
 // ---------------------------------------------------------------- engine room door
 
+// A soft round glow, to be tinted by whatever uses it.
+function createGlowTexture() {
+  return createTexture(64, 64, (ctx) => {
+    const gradient = ctx.createRadialGradient(32, 32, 4, 32, 32, 32);
+    gradient.addColorStop(0, 'rgba(255, 255, 255, 0.8)');
+    gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, 64, 64);
+  });
+}
+
 const door = {
   open: false,
+  dead: false, // without power
+  time: 0,
   slide: 0, // 0 is shut, 1 is fully open
   // While shut, the whole passage counts as solid.
   solid: {
@@ -408,23 +421,21 @@ const door = {
 };
 door.mesh = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, DOOR.height, 0.1), material(0xa9b8cc));
 {
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, 0.12, 0.11), material(0x8c9db3));
-  door.mesh.add(stripe);
+  door.stripe = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, 0.12, 0.11), material(0x8c9db3));
+  door.mesh.add(door.stripe);
+  // Light strips set into the door frame.
+  const side = DOOR.width / 2 + 0.09;
+  door.strips = drawBoxes([
+    createBox(0xffffff, DOOR.x - side, DOOR.height / 2 + 0.05, -ROOM.z + 0.1, 0.05, DOOR.height - 0.1, 0.02),
+    createBox(0xffffff, DOOR.x + side, DOOR.height / 2 + 0.05, -ROOM.z + 0.1, 0.05, DOOR.height - 0.1, 0.02),
+    createBox(0xffffff, DOOR.x, DOOR.height + 0.09, -ROOM.z + 0.1, DOOR.width + 0.23, 0.05, 0.02),
+  ], new THREE.MeshBasicMaterial());
   door.mesh.position.set(DOOR.x, DOOR.height / 2, -ROOM.z - 0.08);
   door.sign.mesh.position.set(DOOR.x, DOOR.height + 0.4, -ROOM.z + 0.03);
   door.light.position.set(DOOR.x, DOOR.height + 0.8, -ROOM.z + 0.1);
 
-  // A soft glow around the light.
-  const picture = document.createElement('canvas');
-  picture.width = picture.height = 64;
-  const ctx = picture.getContext('2d');
-  const gradient = ctx.createRadialGradient(32, 32, 4, 32, 32, 32);
-  gradient.addColorStop(0, 'rgba(255, 255, 255, 0.8)');
-  gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, 64, 64);
   door.glow = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.1), new THREE.MeshBasicMaterial({
-    map: new THREE.CanvasTexture(picture), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    map: createGlowTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   }));
   door.glow.position.copy(door.light.position);
   scene.add(door.mesh, door.light, door.glow);
@@ -435,19 +446,39 @@ function setDoorOpen(open) {
   const listed = solids.indexOf(door.solid);
   if (open && listed >= 0) solids.splice(listed, 1);
   if (!open && listed < 0) solids.push(door.solid);
-  const color = open ? COLORS.green : COLORS.red;
+  door.dead = !open && Boolean(game.type.cutsDoorPower);
+  let color = COLORS.red;
+  let label = 'Engine room: locked';
+  if (open) {
+    color = COLORS.green;
+    label = 'Engine room: open';
+  } else if (door.dead) {
+    color = '#2a3340';
+    label = 'Engine room: no power';
+  }
   door.light.material.color.set(color);
+  door.strips.material.color.set(color);
   door.glow.material.color.set(color);
+  door.glow.visible = !door.dead;
+  door.mesh.material.color.set(door.dead ? 0x4d596a : 0xa9b8cc);
+  door.stripe.material.color.set(door.dead ? 0x3b4655 : 0x8c9db3);
+  door.sign.mesh.material.color.setScalar(1);
   door.sign.draw((ctx, w, h) => {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = color;
-    ctx.font = font(44, 600);
-    ctx.fillText(open ? 'Engine room: open' : 'Engine room: locked', w / 2, h / 2);
+    ctx.fillStyle = door.dead ? '#8796aa' : color;
+    ctx.font = font(40, 600);
+    ctx.fillText(label, w / 2, h / 2);
   });
 }
 
 function updateDoor(dt) {
+  door.time += dt;
+  // Without power the sign is dim, and stutters now and then.
+  if (door.dead) {
+    const stutter = Math.sin(door.time * 1.7) > 0.75 && Math.sin(door.time * 47) > 0;
+    door.sign.mesh.material.color.setScalar(stutter ? 0.9 : 0.4);
+  }
   door.slide = THREE.MathUtils.clamp(door.slide + (door.open ? dt : -dt) / 1.2, 0, 1);
   // It slides sideways into the wall.
   door.mesh.position.x = DOOR.x + THREE.MathUtils.smoothstep(door.slide, 0, 1) * DOOR.width * 0.98;
@@ -733,15 +764,30 @@ for (const track of TRACKS) {
 }
 const [RIGHT_WALL, BACK_WALL, LEFT_WALL, WALL_AHEAD] = TRACKS.map(({ start }) => start);
 
+const CHANNEL = {
+  width: 0.1,
+  pitch: 0.17,                       // from the middle of one run to the middle of the next
+  lowZone: [0.36, 1.28],             // heights they may wander in, below and above the window and sign
+  highZone: [2.83, 3.635],
+};
+
 const POWER = {
   reach: 2.6,                        // metres; you have to walk to a tile to turn it
-  doorCableHeight: 0.95,
-  doorAt: WALL_AHEAD + ROOM.x + DOOR.x - DOOR.width / 2 - 0.18,
+  generator: { x: ROOM.x - 0.55, z: -ROOM.z + 0.5 },
+  outlet: [0.5, 0.8],                // where the generator meets the wall
+  socket: [WALL_AHEAD + ROOM.x + DOOR.x - DOOR.width / 2 - 0.32, 0.95],
 };
+
+// Stretches of wall, as distances, that paths leave alone.
+const RIBS = [-3.2, 0.9, 3.2].flatMap((z) => [RIGHT_WALL + z + ROOM.z, LEFT_WALL + ROOM.z - z]);
+const VIEWS = [
+  [RIGHT_WALL + ROOM.z - 2.2, RIGHT_WALL + ROOM.z],
+  [LEFT_WALL + ROOM.z - SPACE_WINDOW.z - SPACE_WINDOW.width / 2, LEFT_WALL + ROOM.z - SPACE_WINDOW.z + SPACE_WINDOW.width / 2],
+];
 
 // A box lying along a wall, from one distance to another. out is how far it stands off the wall.
 function createWallBox(color, from, to, y, height, out, depth) {
-  const track = TRACKS.find(({ start, length }) => (from + to) / 2 <= start + length) || TRACKS[3];
+  const track = trackAt((from + to) / 2);
   const middle = (from + to) / 2 - track.start;
   const alongX = track.along[0] !== 0;
   return createBox(
@@ -753,12 +799,212 @@ function createWallBox(color, from, to, y, height, out, depth) {
   );
 }
 
+const trackAt = (at) => TRACKS.find(({ start, length }) => at <= start + length) || TRACKS[3];
+
+// The matrix of a flat piece on a wall. across and up are directions as [along the wall, height].
+function placeOnWall(at, y, across, up, width, height, out) {
+  const track = trackAt(at);
+  const toRoom = ([along, rise]) => new THREE.Vector3(track.along[0] * along, rise, track.along[1] * along);
+  const inward = new THREE.Vector3(track.inward[0], 0, track.inward[1]);
+  const middle = at - track.start;
+  return new THREE.Matrix4()
+    .makeBasis(toRoom(across).multiplyScalar(width), toRoom(up).multiplyScalar(height), inward)
+    .setPosition(track.from[0] + track.along[0] * middle + track.inward[0] * out, y, track.from[1] + track.along[1] * middle + track.inward[1] * out);
+}
+
+// Draws every channel piece as one flat square each: the raised edges, the groove and the energy
+// running along it are all worked out per pixel, so no extra shapes or lights are needed.
+function createChannelMaterial(idle) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      time: { value: 0 },
+      glow: { value: new THREE.Color() },
+      idle: { value: new THREE.Color(...idle) },
+    },
+    vertexShader: `
+      attribute vec4 piece;  // width, height, 1 for a bend, distance along the path
+      attribute float flow;  // 1 or -1 for the way the power runs, 0 for none
+      varying vec2 vPlace;
+      varying vec4 vPiece;
+      varying float vFlow;
+      void main() {
+        vPlace = position.xy * piece.xy;
+        vPiece = piece;
+        vFlow = flow;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float time;
+      uniform vec3 glow;
+      uniform vec3 idle;
+      varying vec2 vPlace;
+      varying vec4 vPiece;
+      varying float vFlow;
+      void main() {
+        float off = abs(vPlace.y);
+        float along = vPlace.x;
+        if (vPiece.z > 0.5) {
+          // A bend comes in from the top and leaves on the right.
+          float top = vPlace.y > 0.0 ? abs(vPlace.x) : length(vPlace);
+          float right = vPlace.x > 0.0 ? abs(vPlace.y) : length(vPlace);
+          off = min(top, right);
+          along = vPlace.y > vPlace.x ? -vPlace.y : vPlace.x;
+        }
+        off /= ${(CHANNEL.width / 2).toFixed(4)}; // 0 in the middle of the channel, 1 at its edge
+        if (off > 1.0) discard;
+        along += vPiece.w;
+
+        float powered = abs(vFlow);
+        float clamps = step(0.88, fract(along * 4.0));
+        vec3 metal = mix(vec3(0.36, 0.41, 0.49), vec3(0.62, 0.68, 0.76), smoothstep(0.98, 0.86, off) * step(0.8, off));
+        vec3 groove = vec3(0.05, 0.07, 0.1) + glow * powered * 0.45 * (1.0 - off);
+        float pulse = pow(0.5 + 0.5 * sin(along * vFlow * 13.0 - time * 8.0), 3.0);
+        float centre = 1.0 - off / 0.5;
+        vec3 core = mix(idle, glow * (0.6 + 0.5 * pulse) + vec3(0.5) * pulse * centre, powered);
+        vec3 color = off < 0.5 ? core : (off < 0.74 ? groove : metal);
+        if (clamps > 0.5 && off > 0.5) color = metal * 0.8;
+        gl_FragColor = vec4(color, 1.0);
+      }`,
+    side: THREE.DoubleSide,
+  });
+}
+
+// pieces: { matrix, piece: [width, height, bend, distance] }
+function createChannelMesh(pieces, idle) {
+  const geometry = new THREE.PlaneGeometry(1, 1);
+  geometry.setAttribute('piece', new THREE.InstancedBufferAttribute(new Float32Array(pieces.flatMap(({ piece }) => piece)), 4));
+  geometry.setAttribute('flow', new THREE.InstancedBufferAttribute(new Float32Array(pieces.length), 1));
+  const mesh = new THREE.InstancedMesh(geometry, createChannelMaterial(idle), pieces.length);
+  pieces.forEach(({ matrix }, i) => mesh.setMatrixAt(i, matrix));
+  return mesh;
+}
+
+// Cuts a path into straight pieces and bends.
+function cutChannel(points, ends) {
+  const pieces = [];
+  const half = CHANNEL.width / 2;
+  let distance = 0;
+  for (let i = 1; i < points.length; i++) {
+    const [from, to] = [points[i - 1], points[i]];
+    const length = Math.abs(to[0] - from[0]) + Math.abs(to[1] - from[1]);
+    const direction = [(to[0] - from[0]) / length, (to[1] - from[1]) / length];
+    const begin = i > 1 ? half : 0;
+    const end = i < points.length - 1 ? length - half : length;
+    // Fold it where it goes around a corner of the room.
+    const folds = TRACKS.map(({ start }) => (direction[0] ? (start - from[0]) * direction[0] : -1)).filter((at) => at > begin && at < end);
+    const stops = [begin, ...folds.sort((a, b) => a - b), end];
+    for (let k = 1; k < stops.length; k++) {
+      const size = stops[k] - stops[k - 1];
+      if (size < 1e-4) continue;
+      const middle = (stops[k] + stops[k - 1]) / 2;
+      const [at, y] = [from[0] + direction[0] * middle, from[1] + direction[1] * middle];
+      pieces.push({
+        ends,
+        matrix: placeOnWall(at, y, direction, [-direction[1], direction[0]], size, CHANNEL.width, 0.015),
+        piece: [size, CHANNEL.width, 0, distance + middle],
+      });
+    }
+    distance += length;
+    if (i === points.length - 1) break;
+    const next = points[i + 1];
+    const nextLength = Math.abs(next[0] - to[0]) + Math.abs(next[1] - to[1]);
+    const nextDirection = [(next[0] - to[0]) / nextLength, (next[1] - to[1]) / nextLength];
+    pieces.push({
+      ends,
+      matrix: placeOnWall(to[0], to[1], nextDirection, direction.map((value) => -value), CHANNEL.width, CHANNEL.width, 0.015),
+      piece: [CHANNEL.width, CHANNEL.width, 1, distance],
+    });
+  }
+  return pieces;
+}
+
+// Works out a winding path for every pair of neighbouring tiles, and from the generator and to the
+// door. Each stays in its own patch of wall, so no two ever meet.
+function layOutChannels({ columns, rows, tile }, startRow, endRow, random) {
+  const { pitch, width, lowZone, highZone } = CHANNEL;
+  const edge = tile / 2;
+  const gap = pitch / 2;
+  const corners = TRACKS.map(({ start }) => start);
+  const clearOf = (list, size) => (at) => list.every((other) => Math.abs(at - other) > size);
+  const clearOfRibs = clearOf(RIBS, 0.18);
+  const clearOfCorners = clearOf(corners, 0.12);
+  const bandOf = (row) => {
+    const [low, high] = rows[row] < 2 ? lowZone : highZone;
+    return [
+      row + 1 < rows.length ? Math.max(low, (rows[row] + rows[row + 1]) / 2 + gap) : low,
+      row > 0 ? Math.min(high, (rows[row] + rows[row - 1]) / 2 - gap) : high,
+    ];
+  };
+  const across = (from, to, [low, high]) => createWindingPath({
+    from, to, low, high, pitch, canCross: (at) => clearOfRibs(at) && clearOfCorners(at),
+  }, random);
+  // Paths that climb are worked out on their side.
+  const upwards = (from, to, low, high) => createWindingPath({
+    from: [from[1], from[0]], to: [to[1], to[0]], low, high, pitch,
+    canCross: (y) => y > lowZone[1] + pitch && y < highZone[0] - pitch,
+  }, random).map(([y, at]) => [at, y]);
+
+  const paths = [];
+  rows.forEach((y, row) => {
+    columns.forEach((at, column) => {
+      const index = row * columns.length + column;
+      if (column + 1 < columns.length) {
+        paths.push({
+          ends: [[index, RIGHT], [index + 1, LEFT]],
+          points: across([at + edge, y], [columns[column + 1] - edge, y], bandOf(row)),
+        });
+      }
+      if (row === 0) return;
+      // The room to wander in: up to half way to the next column, and clear of anything on the wall.
+      const walls = [
+        ...RIBS.map((rib) => [rib - 0.11, rib + 0.11]),
+        ...VIEWS.map(([from, to]) => [from - 0.05, to + 0.05]),
+        ...corners.map((corner) => [corner - 0.05, corner + 0.05]),
+        [columns[column - 1], (columns[column - 1] + at) / 2 + pitch / 2 - width / 2],
+        [(columns[column + 1] + at) / 2 - pitch / 2 + width / 2, columns[column + 1]],
+      ].filter(([from]) => Number.isFinite(from));
+      const low = Math.max(at - 0.75, ...walls.filter(([, to]) => to < at).map(([, to]) => to + width / 2 + 0.01));
+      const high = Math.min(at + 0.75, ...walls.filter(([from]) => from > at).map(([from]) => from - width / 2 - 0.01));
+      paths.push({
+        ends: [[index, 0], [index - columns.length, 2]],
+        points: upwards([at, y + edge], [at, rows[row - 1] - edge], low, high),
+      });
+    });
+  });
+
+  const [outletAt, outletY] = POWER.outlet;
+  const startY = rows[startRow];
+  const rise = startY > 2 ? upwards([outletAt, outletY], [outletAt, startY], 0.17, 0.6) : [[outletAt, outletY], [outletAt, startY]];
+  paths.push({ ends: 'in', points: tidyPath([...rise, [columns[0] - edge, startY]]) });
+
+  const endY = rows[endRow];
+  const turn = WALL_AHEAD + 0.5;
+  const lastEdge = columns[columns.length - 1] + edge;
+  const fall = endY > 2 ? upwards([turn, 0.8], [turn, endY], turn - 0.3, turn + 0.5).reverse() : [[turn, endY]];
+  const run = across(fall[fall.length - 1], POWER.socket, lowZone);
+  paths.push({ ends: 'out', points: tidyPath([[lastEdge, endY], ...fall, ...run]) });
+  return paths;
+}
+
+// Stacked cylinders, all drawn in one go. Each is [color, x, y, z, radius, height, lies along x].
+function drawCylinders(list, cylinderMaterial) {
+  const mesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 18), cylinderMaterial, list.length);
+  list.forEach(([color, x, y, z, radius, height, sideways], i) => {
+    const matrix = new THREE.Matrix4();
+    if (sideways) matrix.makeRotationZ(Math.PI / 2);
+    mesh.setMatrixAt(i, matrix.scale(new THREE.Vector3(radius, height, radius)).setPosition(x, y, z));
+    mesh.setColorAt(i, new THREE.Color(color));
+  });
+  return mesh;
+}
+
 const powerPuzzle = {
   title: 'Get power to the door',
   solvedTitle: 'Power restored',
   headsetHelp: ['Point and pull the trigger: turn a tile', 'Walk up to a tile to reach it'],
   hint: 'Walk up to a tile and click to turn it · Q and E to look around · R puts the tiles back · N for a new puzzle · Esc for menu',
-  start: { x: 0, z: -0.5 },
+  start: { x: 0.3, z: -0.5 },
+  cutsDoorPower: true,
   group: new THREE.Group(),
   objects: [],
   pads: [],
@@ -770,123 +1016,104 @@ const powerPuzzle = {
   shown: [],                         // the turn each tile is drawn at, which catches up with its real one
   aimedKey: '',
   changed: false,
+  time: 0,
 
   build({ columns, rows, tile }) {
     const { group } = this;
-    this.columns = columns;
-    this.rows = rows;
-    const generator = createBox(0xb5782f, ROOM.x - 0.4, 0.7, -ROOM.z + 0.3, 0.7, 1.4, 0.5);
     const containers = [
       createBox(0x62b4bd, 0.1, 0.6, 0.8, 1.7, 1.2, 1.4),
       createBox(0xe08a5c, 0, 1.65, 0.85, 1.2, 0.9, 1.1),
       createBox(0x8c9fe0, -1.25, 0.45, 1, 0.9, 0.9, 0.9),
     ];
-    this.solids = [generator, ...containers];
-    this.furniture = [
-      drawBoxes([generator], new THREE.MeshLambertMaterial()),
-      drawBoxes(containers, new THREE.MeshLambertMaterial({ map: containerTexture })),
-    ];
-    group.add(...this.furniture);
+    const { x, z } = POWER.generator;
+    this.solids = [createBox(0, x, 0.9, z, 0.8, 1.8, 0.8), ...containers];
+    this.buildGenerator(x, z);
+    const containerStack = drawBoxes(containers, new THREE.MeshLambertMaterial({ map: containerTexture }));
+    this.furniture = [this.generator, containerStack];
+    group.add(containerStack);
 
-    const label = addPanel(0.6, 0.18, 400);
-    label.mesh.position.set(generator.position.x, 1.2, -ROOM.z + 0.555);
+    // Where the power goes into the door, with a gauge that lights up.
+    const [socketAt, socketY] = POWER.socket;
+    group.add(drawBoxes([createWallBox(0x4a586c, socketAt, socketAt + 0.2, socketY, 0.42, 0, 0.12)], new THREE.MeshLambertMaterial()));
+    this.gauge = drawBoxes([0, 1, 2, 3].map((i) => createWallBox(
+      0xffffff, socketAt + 0.04, socketAt + 0.16, socketY - 0.135 + i * 0.09, 0.055, 0.12, 0.01,
+    )), new THREE.MeshBasicMaterial());
+    group.add(this.gauge);
+
+    // Tiles, listed row by row from the top.
+    const plates = rows.flatMap((y) => columns.map((at) => createWallBox(0xffffff, at - tile / 2, at + tile / 2, y, tile, 0, 0.12)));
+    this.plates = drawBoxes(plates, new THREE.MeshLambertMaterial());
+    group.add(this.plates);
+    this.places = rows.flatMap((y) => columns.map((at) => placeOnWall(at, y, [1, 0], [0, 1], 1, 1, 0.124)));
+    this.tileSize = tile;
+  },
+
+  // A glowing core in a cage of rings and rods, on a round base.
+  buildGenerator(x, z) {
+    const steel = 0xaebccd;
+    const dark = 0x3a475a;
+    const rods = [0, 1, 2, 3].map((i) => {
+      const angle = Math.PI / 4 + i * Math.PI / 2;
+      return [steel, x + Math.cos(angle) * 0.29, 1.02, z + Math.sin(angle) * 0.29, 0.028, 1.1];
+    });
+    this.generator = drawCylinders([
+      [dark, x, 0.2, z, 0.42, 0.4],
+      [steel, x, 0.44, z, 0.36, 0.08],
+      ...rods,
+      [dark, x, 0.72, z, 0.33, 0.06],
+      [dark, x, 1.02, z, 0.33, 0.06],
+      [dark, x, 1.32, z, 0.33, 0.06],
+      [steel, x, 1.6, z, 0.36, 0.08],
+      [dark, x, 1.7, z, 0.24, 0.12],
+      [steel, x, 1.8, z, 0.1, 0.1],
+      // The pipe that feeds the wall.
+      [steel, (x + ROOM.x) / 2 + 0.12, POWER.outlet[1], z, 0.07, ROOM.x - x - 0.24, true],
+      [dark, ROOM.x - 0.03, POWER.outlet[1], z, 0.12, 0.06, true],
+      [dark, x + 0.34, POWER.outlet[1], z, 0.11, 0.08, true],
+    ], new THREE.MeshLambertMaterial());
+
+    // Bright parts: the core, then rings that light up one after another.
+    this.core = drawCylinders([
+      [0xffffff, x, 1.02, z, 0.19, 1.1],
+      ...[0.57, 0.87, 1.17, 1.47].map((y) => [0xffffff, x, y, z, 0.25, 0.05]),
+    ], new THREE.MeshBasicMaterial());
+    this.halo = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 2.3), new THREE.MeshBasicMaterial({
+      map: createGlowTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    this.halo.position.set(x, 1.05, z);
+
+    const label = addPanel(0.44, 0.13, 400);
+    label.mesh.position.set(x, 0.22, z + 0.425);
     label.draw((ctx, w, h) => {
       ctx.fillStyle = COLORS.amber;
-      ctx.font = font(38, 600);
+      ctx.font = font(30, 600);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('Generator', w / 2, h / 2);
     });
-    group.add(label.mesh);
-
-    // Tiles, listed row by row from the top.
-    const plates = [];
-    this.places = [];
-    for (const y of rows) {
-      for (const at of columns) {
-        const plate = createWallBox(0xffffff, at - tile / 2, at + tile / 2, y, tile, 0, 0.12);
-        const track = TRACKS.find(({ start, length }) => at < start + length);
-        const along = new THREE.Vector3(track.along[0], 0, track.along[1]);
-        const inward = new THREE.Vector3(track.inward[0], 0, track.inward[1]);
-        plates.push(plate);
-        this.places.push(new THREE.Matrix4().makeBasis(along, UP, inward)
-          .setPosition(plate.position.clone().addScaledVector(inward, 0.06)));
-      }
-    }
-    this.plates = drawBoxes(plates, new THREE.MeshLambertMaterial());
-    group.add(this.plates);
-
-    // One mesh for each kind of line, however many tiles there are.
-    const w = tile * 0.12;
-    const h = tile / 2;
-    const outlines = {
-      straight: [[-h, -w], [h, -w], [h, w], [-h, w]],
-      corner: [[-w, h], [-w, -w], [h, -w], [h, w], [w, w], [w, h]],
-    };
-    this.lines = {};
-    for (const [kind, points] of Object.entries(outlines)) {
-      const shape = new THREE.Shape(points.map(([px, py]) => new THREE.Vector2(px, py)));
-      const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.02, bevelEnabled: false });
-      const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial(), plates.length);
-      mesh.frustumCulled = false; // the tiles in it change with every puzzle
-      group.add(mesh);
-      this.lines[kind] = mesh;
-    }
-
-    // Cables between neighbouring tiles. Each piece remembers the tile edges it joins.
-    this.cables = [];
-    const add = (ends, box) => this.cables.push({ ends, box });
-    const across = (ends, from, to, y) => {
-      // Split at the corners of the room.
-      const stops = [from, ...TRACKS.map(({ start }) => start).filter((start) => start > from && start < to), to];
-      for (let i = 1; i < stops.length; i++) add(ends, createWallBox(0xffffff, stops[i - 1], stops[i], y, w * 2, 0.04, 0.05));
-    };
-    const upright = (ends, at, y1, y2) => add(ends, createWallBox(
-      0xffffff, at - w, at + w, (y1 + y2) / 2, Math.abs(y1 - y2) + w * 2, 0.04, 0.05,
-    ));
-    rows.forEach((y, row) => {
-      columns.forEach((at, column) => {
-        const index = row * columns.length + column;
-        if (column + 1 < columns.length) {
-          across([[index, RIGHT], [index + 1, LEFT]], at + h, columns[column + 1] - h, y);
-        }
-        if (row + 1 < rows.length) {
-          const from = y - h - w;
-          const to = rows[row + 1] + h + w;
-          if (from > to) upright([[index, 2], [index + columns.length, 0]], at, from, to);
-        }
-      });
-      // From the generator to the first tile, and from the last tile to the door.
-      const riser = RIGHT_WALL + 0.35;
-      across({ cableIn: row }, riser, columns[0] - h, y);
-      if (y > 1.2) upright({ cableIn: row }, riser, 1.2, y);
-      const last = columns[columns.length - 1] + h;
-      const drop = WALL_AHEAD + 0.5;
-      if (y > 1.2) {
-        across({ cableOut: row }, last, drop, y);
-        upright({ cableOut: row }, drop, POWER.doorCableHeight, y);
-        across({ cableOut: row }, drop, POWER.doorAt, POWER.doorCableHeight);
-      } else {
-        across({ cableOut: row }, last, POWER.doorAt, y);
-      }
-    });
+    this.group.add(this.generator, this.core, this.halo, label.mesh);
   },
 
-  create(random, { columns, rows }) {
+  create(random, settings) {
+    const { columns, rows } = settings;
     this.puzzle = createRoutePuzzle(columns.length, rows.length, random);
     this.firstTurns = this.puzzle.tiles.map(({ turns }) => turns);
     this.shown = [...this.firstTurns];
-    // Only one row is wired to the generator, and one to the door.
-    this.wired = this.cables.filter(({ ends }) => Array.isArray(ends)
-      || ends.cableIn === this.puzzle.startRow || ends.cableOut === this.puzzle.endRow);
-    if (this.wires) {
-      this.group.remove(this.wires);
-      this.wires.geometry.dispose();
-      this.wires.material.dispose();
-      this.wires.dispose();
+    for (const mesh of [this.channels, this.lines]) {
+      if (!mesh) continue;
+      this.group.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+      mesh.dispose();
     }
-    this.wires = drawBoxes(this.wired.map(({ box }) => box), new THREE.MeshBasicMaterial());
-    this.group.add(this.wires);
+    this.paths = layOutChannels(settings, this.puzzle.startRow, this.puzzle.endRow, random);
+    this.pieces = this.paths.flatMap(({ points, ends }) => cutChannel(points, ends));
+    this.channels = createChannelMesh(this.pieces, [0.13, 0.17, 0.23]);
+    this.lines = createChannelMesh(this.puzzle.tiles.map(({ kind }, i) => ({
+      matrix: this.places[i],
+      piece: [this.tileSize, this.tileSize, kind === 'corner' ? 1 : 0, 0],
+    })), [0.7, 0.76, 0.84]);
+    this.group.add(this.channels, this.lines);
   },
 
   reset() {
@@ -915,15 +1142,42 @@ const powerPuzzle = {
     this.check();
   },
 
-  hasPower(ends) {
-    if (ends.cableIn !== undefined) return true;
-    if (ends.cableOut !== undefined) return this.trace.complete;
-    return ends.some(([index, edge]) => this.trace.reached.includes(index)
-      && tileEdges(this.puzzle.tiles[index]).includes(edge));
+  // 1 if power runs along a path the way it was laid out, -1 if it runs back, 0 if there is none.
+  pathFlow(ends) {
+    if (ends === 'in') return 1;
+    if (ends === 'out') return this.trace.complete ? 1 : 0;
+    const order = ends.map(([index, edge]) => (tileEdges(this.puzzle.tiles[index]).includes(edge)
+      ? this.trace.reached.indexOf(index) : -1));
+    if (order[0] < 0 && order[1] < 0) return 0;
+    if (order[0] < 0) return -1;
+    if (order[1] < 0) return 1;
+    return order[0] < order[1] ? 1 : -1;
   },
 
-  // Redraws the tiles and cables, but only while something about them is changing.
+  // The same for the line on a tile, which is laid out towards its second edge.
+  tileFlow(index) {
+    const order = this.trace.reached.indexOf(index);
+    if (order < 0) return 0;
+    const step = order ? this.trace.reached[order - 1] - index : -1;
+    const entry = { [-1]: LEFT, 1: RIGHT, [-this.puzzle.columns]: 0, [this.puzzle.columns]: 2 }[step];
+    return tileEdges(this.puzzle.tiles[index])[1] === entry ? -1 : 1;
+  },
+
   update(holders, dt) {
+    this.time += dt;
+    const powered = new THREE.Color(game.solved ? COLORS.green : COLORS.amber);
+    this.channels.material.uniforms.time.value = this.lines.material.uniforms.time.value = this.time;
+    this.core.setColorAt(0, new THREE.Color(powered).multiplyScalar(0.9 + 0.25 * Math.sin(this.time * 5)));
+    for (let i = 0; i < 4; i++) {
+      const wave = Math.max(0, Math.sin(this.time * 5 - i * 1.1));
+      this.core.setColorAt(i + 1, new THREE.Color(powered).lerp(new THREE.Color(0xffffff), wave * 0.8));
+    }
+    this.core.instanceColor.needsUpdate = true;
+    this.halo.material.color.copy(powered).multiplyScalar(0.6 + 0.12 * Math.sin(this.time * 5));
+    camera.getWorldPosition(tmpV);
+    this.halo.rotation.y = Math.atan2(tmpV.x - this.halo.position.x, tmpV.z - this.halo.position.z);
+
+    // The tiles and channels only need work while something about them is changing.
     const aimed = holders.map(({ target }) => (target && target.press ? target.index : -1));
     const aimedKey = aimed.join();
     const { tiles } = this.puzzle;
@@ -931,28 +1185,26 @@ const powerPuzzle = {
     if (!moving && !this.changed && aimedKey === this.aimedKey) return;
     this.aimedKey = aimedKey;
 
-    const powered = new THREE.Color(game.solved ? COLORS.green : COLORS.amber);
-    const unpowered = new THREE.Color(0x9aa8ba);
-    const idleCable = new THREE.Color(0x141c28);
-    const counts = { straight: 0, corner: 0 };
-    tiles.forEach(({ kind, turns }, i) => {
+    const tileFlows = this.lines.geometry.attributes.flow;
+    tiles.forEach(({ turns }, i) => {
       const gap = turns - this.shown[i];
       this.shown[i] = Math.abs(gap) < 0.02 ? turns : this.shown[i] + gap * (1 - Math.exp(-22 * dt));
-      const mesh = this.lines[kind];
-      const slot = counts[kind]++;
-      mesh.setMatrixAt(slot, tmpM.makeRotationZ(-this.shown[i] * Math.PI / 2).premultiply(this.places[i]));
-      mesh.setColorAt(slot, this.trace.reached.includes(i) ? powered : unpowered);
+      tmpM.makeRotationZ(-this.shown[i] * Math.PI / 2).premultiply(this.places[i]);
+      this.lines.setMatrixAt(i, tmpM.scale(tmpV.set(this.tileSize, this.tileSize, 1)));
+      tileFlows.setX(i, this.tileFlow(i));
       this.plates.setColorAt(i, new THREE.Color(aimed.includes(i) ? 0x7f9ac0 : 0x35435a));
     });
-    for (const [kind, mesh] of Object.entries(this.lines)) {
-      mesh.count = counts[kind];
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    }
+    this.lines.instanceMatrix.needsUpdate = true;
+    tileFlows.needsUpdate = true;
     this.plates.instanceColor.needsUpdate = true;
     if (this.changed) {
-      this.wired.forEach(({ ends }, i) => this.wires.setColorAt(i, this.hasPower(ends) ? powered : idleCable));
-      this.wires.instanceColor.needsUpdate = true;
+      // The shader writes screen colours directly.
+      for (const mesh of [this.channels, this.lines]) mesh.material.uniforms.glow.value.copy(powered).convertLinearToSRGB();
+      const flows = this.channels.geometry.attributes.flow;
+      const known = new Map(this.paths.map(({ ends }) => [ends, this.pathFlow(ends)]));
+      this.pieces.forEach(({ ends }, i) => flows.setX(i, known.get(ends)));
+      flows.needsUpdate = true;
+      this.gauge.material.color.set(game.solved ? COLORS.green : 0x1a222e);
     }
     this.changed = false;
   },
@@ -961,10 +1213,10 @@ const powerPuzzle = {
     ctx.fillStyle = COLORS.text;
     ctx.font = font(40);
     [
-      'The cables run right around the room.',
-      'Turn the tiles to join up one line,',
-      'from the generator beside the door',
-      'to the cable below this screen.',
+      'The door has lost power.',
+      'Turn the tiles all around the room to',
+      'join up one line, from the generator',
+      'to the socket beside the door.',
     ].forEach((line, i) => ctx.fillText(line, 48, 156 + i * 58));
   },
 
