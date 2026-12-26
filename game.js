@@ -732,15 +732,27 @@ function drawRule(ctx, { kind, items, pads }, cargo, count, x, y) {
     return;
   }
 
-  // Two crates side by side, with an arrow above to say that they can swap places.
-  const top = y + 38;
-  drawCrate(ctx, a, left, top, crate);
-  drawCrate(ctx, b, left + crate, top, crate);
+  const drawPair = (first, second, pairX, top, color) => {
+    drawCrate(ctx, first, pairX, top, crate);
+    drawCrate(ctx, second, pairX + crate, top, crate);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 5;
+    ctx.strokeRect(pairX - 5, top - 5, 2 * crate + 10, crate + 10);
+  };
+  if (kind === 'apart') {
+    // Both ways round, each crossed out.
+    [[a, b], [b, a]].forEach(([first, second], i) => {
+      const pairX = left + i * (2 * crate + 44);
+      drawPair(first, second, pairX, middle - crate / 2, COLORS.red);
+      drawCross(ctx, pairX + crate, middle, 16);
+    });
+    return;
+  }
+
+  // Side by side, with an arrow above to say that they can swap places.
+  drawPair(a, b, left, y + 38, COLORS.green);
   ctx.strokeStyle = COLORS.text;
   ctx.stroke(new Path2D(`M${left + 34} ${y + 17}h${2 * crate - 68}m-9 -9l9 9l-9 9M${left + 43} ${y + 8}l-9 9l9 9`));
-  ctx.strokeStyle = kind === 'next' ? COLORS.green : COLORS.red;
-  ctx.strokeRect(left - 5, top - 5, 2 * crate + 10, crate + 10);
-  if (kind === 'apart') drawCross(ctx, left + crate, top + crate / 2, 16);
 }
 
 const cargoPuzzle = {
