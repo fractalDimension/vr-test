@@ -3,29 +3,44 @@
    updateDoor, findDoorButton, headPosition, drawBoxes, addPanel, createTexture, createRandom, font, playTones,
    createShutdownPuzzle, createJudge */
 
-// The engine room: a circular walkway, called the Ring, around a tall reactor that hides what is
-// on the other side. Its puzzles all follow one beat. Loaded before game.js, which calls
+// The engine room: a circular walkway, called the Ring, around a floating crystal that powers the
+// station. The consoles stand around the crystal. Its puzzles all follow one beat. Loaded before game.js, which calls
 // engineRoom.build() once everything used here exists.
 
 const RING = {
   sides: 16,                         // the outer wall is made of flat panels
   radius: 5.2,                       // from the middle to the front of each panel
-  core: 1.85,                        // radius of the glowing reactor
-  rail: 2.4,                         // and of the railing around it
+  rail: 2.25,                        // from the middle to the railing around the crystal
+  keepOut: 2.75,                     // how close to the middle you can walk
   height: 3.7,
 };
 const RING_STEP = (Math.PI * 2) / RING.sides;
 // It lines up with the cargo bay's door, DOOR, which is defined later.
-// Side 0 is the way in, and the numbers go clockwise from there. Side 8 is behind the reactor.
+// Side 0 is the way in, and the numbers go clockwise from there. Side 8 is straight across.
 const RING_CENTER = { x: 2.4, z: -6.005 - RING.radius };
 const ENTRY_SIDE = 0;
 const EXIT_SIDE = RING.sides / 2;
-const SHUTDOWN_SIDES = [9, 10];      // out of sight from the way in
+
+// The consoles face outwards. The shutdown pair is on the far side, so that it hides from the way in.
+const CONSOLE = {
+  distance: 2.5,                     // from the middle of the room to the front of a console
+  width: 1.2, depth: 0.5,
+  boardHeight: 1.02,                 // the middle of the buttons
+  screenWidth: 1.06, screenHeight: 0.46, screenY: 1.53, screenZ: -0.3,
+};
+const SHUTDOWN_ANGLES = [Math.PI + 0.272, Math.PI - 0.272]; // the left console, then the right one
+
+// Where the next puzzles will rise out of the floor, each once the one before it is finished.
+const HATCH_SIDES = [3, 13];
 const EXIT_BUTTON_OUT = 0.4;         // how far its button stands out from the wall
 const PUZZLE_REACH = 3;              // walk further away than this and the puzzle waits for you
 
-// The alcoves of the two panels. shift moves them towards each other, so both are easy to see at once.
-const CONSOLE = { width: 1.2, height: 2.3, depth: 0.5, shift: 0.34, screenWidth: 1.06, screenHeight: 0.46 };
+// The crystal and what surrounds it. Its glow is its own colour, not a light.
+const CRYSTAL = {
+  y: 1.95,                           // the middle of the crystal and of its force field
+  field: { radius: 1.3, height: 1.48, detail: 4, line: 0.013 },
+  tendrils: 3,                       // for each stage; they are cut off as stages are finished
+};
 const SLOTS_PER_ROW = 8;             // beats in one row of the screen
 const LOOK_AHEAD = 0.25;             // seconds of sound planned in advance, so a slow frame cannot delay a beat
 const LONGEST_LAG = 0.15;            // seconds of delay that the game makes up for
@@ -52,8 +67,11 @@ function sideMatrix(side) {
     .setPosition(-Math.sin(angle) * RING.radius, 0, Math.cos(angle) * RING.radius);
 }
 
-// Where the middle of a shutdown panel is along its side: the first to the right, the second to the left.
-const consoleShift = (index) => (index ? -1 : 1) * CONSOLE.shift;
+// The place of a console, facing outwards: x runs to the right of someone in front of it, and z towards them.
+function consoleMatrix(angle) {
+  return new THREE.Matrix4().makeRotationY(-angle)
+    .setPosition(-Math.sin(angle) * CONSOLE.distance, 0, Math.cos(angle) * CONSOLE.distance);
+}
 
 function drawSymbol(ctx, path, x, y, size, color) {
   ctx.save();
@@ -66,7 +84,7 @@ function drawSymbol(ctx, path, x, y, size, color) {
 
 // ---------------------------------------------------------------- the room
 
-// Walls, floor and ceiling in one piece, with the glow of the reactor painted into the corners'
+// Walls, floor and ceiling in one piece, with the glow of the crystal painted into the corners'
 // colours, so that it costs nothing to light.
 function createRingShell(openings) {
   const positions = [];
@@ -100,9 +118,8 @@ function createRingShell(openings) {
     const opening = openings[side];
     if (opening) {
       const { width, height, depth } = opening;
-      const shift = opening.shift || 0;
-      const x1 = shift - width / 2;
-      const x2 = shift + width / 2;
+      const x1 = -width / 2;
+      const x2 = width / 2;
       addWall(-half, x1, 0, RING.height);
       addWall(x2, half, 0, RING.height);
       addWall(x1, x2, height, RING.height);
@@ -116,8 +133,8 @@ function createRingShell(openings) {
     } else {
       addWall(-half, half, 0, RING.height);
     }
-    // Floor and ceiling, in two steps from the wall to the reactor.
-    const steps = [[RING.radius, 0x6b6a78, 0x6a6672], [3.6, 0x8d6d62, 0x7d6460], [RING.core - 0.1, 0xe0935c, 0xc07a55]];
+    // Floor and ceiling, in two steps from the wall to the crystal.
+    const steps = [[RING.radius, 0x6b6a78, 0x6a6672], [3.6, 0x736880, 0x6c6480], [1.2, 0x9474bd, 0x8a6ab8]];
     for (let i = 0; i < 2; i++) {
       const [[outer, floorOuter, topOuter], [inner, floorInner, topInner]] = [steps[i], steps[i + 1]];
       const [a, b] = [outer, inner].map((radius) => radius * Math.tan(RING_STEP / 2));
@@ -176,7 +193,6 @@ function buildRing(group) {
     [ENTRY_SIDE]: { width: DOOR.width, height: DOOR.height },
     [EXIT_SIDE]: { width: DOOR.width, height: DOOR.height, depth: WALL },
   };
-  SHUTDOWN_SIDES.forEach((side, i) => { openings[side] = { ...CONSOLE, shift: consoleShift(i) }; });
   const shell = createRingShell(openings);
   group.add(shell);
 
@@ -201,23 +217,40 @@ function buildRing(group) {
   for (const at of [-1, 1]) add(EXIT_SIDE, pale, at * (DOOR.width / 2 + 0.09), DOOR.height / 2, 0.05, 0.18, DOOR.height, 0.1);
   add(EXIT_SIDE, pale, 0, DOOR.height + 0.09, 0.05, DOOR.width + 0.36, 0.18, 0.1);
   add(ENTRY_SIDE, trim, 0, 0.005, 0, DOOR.width, 0.03, 0.2);
-  // A cage around the reactor, and posts for the railing.
-  for (let side = 0; side < RING.sides; side += 2) {
-    add(side, 0x40383d, 0, RING.height / 2, RING.radius - RING.core - 0.1, 0.16, RING.height, 0.12);
-    add(side, 0x8d7f7c, 0, 0.5, RING.radius - RING.rail, 0.05, 1, 0.05);
+  // A railing around the crystal, left open where consoles stand or will rise from the floor.
+  const open = [EXIT_SIDE, ...HATCH_SIDES].flatMap((side) => [side - 1, side, side + 1]);
+  const railHalf = RING.rail * Math.tan(RING_STEP / 2);
+  for (let side = 0; side < RING.sides; side++) {
+    if (open.includes(side)) continue;
+    const z = RING.radius - RING.rail;
+    add(side, 0xb3a49e, 0, 1, z, railHalf * 2 + 0.02, 0.05, 0.05);
+    add(side, 0x8d7f7c, 0, 0.55, z, railHalf * 2, 0.035, 0.035);
+    add(side, 0x8d7f7c, -railHalf, 0.5, z, 0.05, 1, 0.05);
+    if (open.includes((side + 1) % RING.sides)) add(side, 0x8d7f7c, railHalf, 0.5, z, 0.05, 1, 0.05);
+  }
+  // Shut hatches in the floor, in two halves.
+  for (const side of HATCH_SIDES) {
+    const z = RING.radius - CONSOLE.distance + 0.27;
+    add(side, 0x2c2a33, 0, 0.004, z, 2.3, 0.008, 0.76);
+    for (const at of [-0.555, 0.555]) add(side, 0x7a6f80, at, 0.01, z, 1.08, 0.02, 0.66);
   }
   // The exit's button stands on a post, clear of the corner.
   add(EXIT_SIDE, 0x4a4247, -DOOR.width / 2 - 0.4, 0.77, EXIT_BUTTON_OUT - 0.1, 0.3, 1.54, 0.2);
   drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
 
-  // Rails and pipes: rings with as many corners as the room. The pipes run above the doors.
+  // Pipes: rings with as many corners as the room, running above the doors.
+  const metal = new THREE.MeshLambertMaterial();
   const ring = new THREE.TorusGeometry(1, 0.016, 6, RING.sides).rotateX(Math.PI / 2).rotateY(RING_STEP / 2);
   const wide = (RING.radius - 0.14) / Math.cos(RING_STEP / 2);
-  drawCopies(group, ring, new THREE.MeshLambertMaterial(), [
-    { color: 0xb3a49e, matrix: placed(0, 1, 0, RING.rail, RING.rail, RING.rail) },
-    { color: 0x8d7f7c, matrix: placed(0, 0.55, 0, RING.rail, RING.rail, RING.rail) },
+  drawCopies(group, ring, metal, [
     { color: 0xb87347, matrix: placed(0, 2.98, 0, wide, wide, wide) },
     { color: 0x7e8894, matrix: placed(0, 3.2, 0, wide, wide * 0.8, wide) },
+  ]);
+  // The base under the crystal, and the ring on the ceiling that the energy comes from.
+  drawCopies(group, new THREE.CylinderGeometry(1, 1.12, 1, RING.sides * 2), metal, [
+    { color: 0x4d4348, matrix: placed(0, 0.13, 0, 1.4, 0.26, 1.4) },
+    { color: 0x6d6070, matrix: placed(0, 0.3, 0, 0.9, 0.1, 0.9) },
+    { color: 0x4d4348, matrix: placed(0, RING.height - 0.1, 0, 1.25, 0.2, 1.25) },
   ]);
 
   // Strips of light above the skirting, which blink on the beat all around the room.
@@ -227,6 +260,238 @@ function buildRing(group) {
   }
   const glow = drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), strips);
   return { shell, glow };
+}
+
+// ---------------------------------------------------------------- the crystal
+
+// A long six-sided crystal with splinters floating around it, as flat faces without an index.
+function createCrystalShape() {
+  const random = createRandom(9);
+  const positions = [];
+  const addGem = (rings, sides, middle) => {
+    // Each ring is a height and a radius. Corners are pushed about a little, for a rough cut.
+    const corners = rings.map(([y, radius]) => Array.from({ length: sides }, (_, i) => {
+      const angle = (i / sides) * Math.PI * 2;
+      const size = radius * (0.88 + random() * 0.24);
+      return [middle[0] + Math.sin(angle) * size, middle[1] + y, middle[2] + Math.cos(angle) * size];
+    }));
+    for (let k = 1; k < rings.length; k++) {
+      for (let i = 0; i < sides; i++) {
+        const j = (i + 1) % sides;
+        const [a, b, c, d] = [corners[k - 1][i], corners[k - 1][j], corners[k][j], corners[k][i]];
+        if (rings[k - 1][1]) positions.push(...a, ...b, ...c);
+        if (rings[k][1]) positions.push(...a, ...c, ...d);
+      }
+    }
+  };
+  addGem([[-1.05, 0], [-0.5, 0.34], [0.4, 0.44], [1.05, 0]], 6, [0, 0, 0]);
+  for (let i = 0; i < 6; i++) {
+    const angle = (i / 6) * Math.PI * 2 + random() * 0.5;
+    const size = 0.09 + random() * 0.08;
+    const distance = 0.68 + random() * 0.14;
+    addGem([[-size * 1.8, 0], [0, size * 0.7], [size * 1.8, 0]], 4,
+      [Math.sin(angle) * distance, (random() - 0.5) * 1.1, Math.cos(angle) * distance]);
+  }
+  const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+// A net of thin six-sided meshes on a ball. Only the lines exist, so the gaps cost nothing to
+// draw, even when the force field fills the view.
+function createFieldShape({ detail, line }) {
+  const ball = new THREE.IcosahedronGeometry(1, detail).attributes.position;
+  const corner = (i) => new THREE.Vector3().fromBufferAttribute(ball, i);
+  const key = (v) => v.toArray().map((value) => Math.round(value * 1e4)).join();
+  // Joining the middles of neighbouring triangles gives the six-sided pattern.
+  const middles = new Map();
+  const positions = [];
+  for (let i = 0; i < ball.count; i += 3) {
+    const triangle = [corner(i), corner(i + 1), corner(i + 2)];
+    const middle = triangle[0].clone().add(triangle[1]).add(triangle[2]).normalize();
+    for (let k = 0; k < 3; k++) {
+      const edge = [key(triangle[k]), key(triangle[(k + 1) % 3])].sort().join('|');
+      const other = middles.get(edge);
+      if (!other) {
+        middles.set(edge, middle);
+        continue;
+      }
+      const side = new THREE.Vector3().subVectors(middle, other).cross(middle).setLength(line / 2);
+      const [a, b] = [other.clone().add(side), other.clone().sub(side)];
+      const [c, d] = [middle.clone().sub(side), middle.clone().add(side)];
+      for (const point of [a, b, c, a, c, d]) positions.push(point.x, point.y, point.z);
+    }
+  }
+  return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+}
+
+// Ribbons from the ceiling to the crystal. The graphics chip bends them, and turns them to face you.
+function createTendrilShape(count) {
+  const random = createRandom(21);
+  const steps = 22;
+  const data = { position: [], from: [], to: [], style: [] };
+  for (let i = 0; i < count; i++) {
+    const angle = ((i + random() * 0.5) / count) * Math.PI * 2;
+    const inner = angle + 0.5 + random() * 0.7;
+    const from = [Math.sin(angle) * 1.05, RING.height - 0.2 - CRYSTAL.y, Math.cos(angle) * 1.05];
+    const to = [Math.sin(inner) * 0.3, 0.1 + random() * 0.6, Math.cos(inner) * 0.3];
+    // A thick strand and a thin one that wanders more.
+    for (const [width, wander] of [[0.013, 0.09], [0.006, 0.2]]) {
+      const seed = random() * 50;
+      for (let k = 0; k < steps; k++) {
+        for (const [along, side] of [[k, -1], [k, 1], [k + 1, 1], [k, -1], [k + 1, 1], [k + 1, -1]]) {
+          data.position.push(along / steps, side * width, i);
+          data.from.push(...from);
+          data.to.push(...to);
+          data.style.push(seed, wander);
+        }
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  for (const [name, values] of Object.entries(data)) {
+    geometry.setAttribute(name, new THREE.Float32BufferAttribute(values, name === 'style' ? 2 : 3));
+  }
+  // The positions are not places, so say where it is, to skip it when it is out of view.
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.8, 0), 1.6);
+  return geometry;
+}
+
+const MOST_TENDRILS = 12;
+
+function createCrystal(group) {
+  const uniforms = {
+    time: { value: 0 },
+    beat: { value: 0 },              // 1 on the beat, fading to 0
+    power: { value: 1 },             // of the whole crystal
+    stagePower: { value: new Array(MOST_TENDRILS).fill(1) }, // of each stage's tendrils
+    stages: { value: 1 },
+  };
+  const glowing = { uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide };
+
+  const gem = new THREE.Mesh(createCrystalShape(), new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `
+      varying float vShade;
+      varying float vHeight;
+      void main() {
+        // The light depends on where you look from, so the faces flash as it turns.
+        vec3 seen = normalize(normalMatrix * normal);
+        vShade = 0.25 + 0.35 * max(0.0, dot(seen, normalize(vec3(-0.5, 0.7, 0.5)))) + 0.75 * pow(max(0.0, dot(seen, normalize(vec3(0.45, 0.25, 0.85)))), 5.0);
+        vHeight = position.y;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float beat;
+      uniform float power;
+      varying float vShade;
+      varying float vHeight;
+      void main() {
+        vec3 dark = vec3(0.035, 0.03, 0.06) + vec3(0.1, 0.1, 0.14) * vShade;
+        vec3 lit = mix(vec3(0.16, 0.02, 0.5), vec3(0.9, 0.42, 1.0), vShade * vShade) * (0.3 + vShade) * (0.8 + 0.45 * beat);
+        lit += vec3(0.16, 0.05, 0.24) * smoothstep(0.7, 0.0, abs(vHeight)) * beat;
+        gl_FragColor = vec4(mix(dark, lit, power), 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }));
+
+  const { field } = CRYSTAL;
+  const shield = new THREE.Mesh(createFieldShape(field), new THREE.ShaderMaterial({
+    ...glowing,
+    vertexShader: `
+      uniform float time;
+      uniform float beat;
+      uniform float power;
+      varying vec3 vColor;
+      void main() {
+        vec4 seen = modelViewMatrix * vec4(position, 1.0);
+        // Brighter around the outline, and in rings that run down from the top on the beat.
+        float facing = abs(dot(normalize(normalMatrix * position), normalize(seen.xyz)));
+        float edge = pow(1.0 - facing, 2.0);
+        float ring = pow(0.5 + 0.5 * sin(position.y * 7.0 + time * 2.4), 6.0);
+        float flicker = 0.85 + 0.15 * sin(time * 9.0 + position.x * 31.0 + position.z * 17.0);
+        vColor = vec3(0.3, 0.45, 1.0) * (0.1 + 0.55 * edge + 0.35 * ring + 0.12 * beat) * flicker * power;
+        gl_Position = projectionMatrix * seen;
+      }`,
+    fragmentShader: `
+      varying vec3 vColor;
+      void main() {
+        gl_FragColor = vec4(vColor, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }));
+  shield.scale.set(field.radius, field.height, field.radius);
+
+  const tendrils = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.ShaderMaterial({
+    ...glowing,
+    vertexShader: `
+      attribute vec3 from;
+      attribute vec3 to;
+      attribute vec2 style;          // a random number, and how far it wanders
+      uniform float time;
+      uniform float beat;
+      uniform float stages;
+      uniform float stagePower[${MOST_TENDRILS}];
+      varying float vBright;
+      vec3 path(float t) {
+        // Straight down from the ceiling, then in towards the crystal.
+        vec3 bend = vec3(from.x * 1.15, mix(from.y, to.y, 0.6), from.z * 1.15);
+        vec3 place = mix(mix(from, bend, t), mix(bend, to, t), t);
+        float a = style.x + time * 2.2;
+        vec3 wave = vec3(
+          sin(t * 9.0 + a) + 0.6 * sin(t * 23.0 - a * 2.7),
+          0.5 * sin(t * 13.0 + a * 1.7),
+          sin(t * 11.0 - a * 1.3) + 0.6 * sin(t * 19.0 + a * 3.1));
+        return place + wave * style.y * sin(t * 3.14159);
+      }
+      void main() {
+        float t = position.x;
+        float power = stagePower[int(mod(position.z, stages) + 0.5)];
+        vec4 seen = modelViewMatrix * vec4(path(t), 1.0);
+        vec3 ahead = (modelViewMatrix * vec4(path(t + 0.02), 1.0)).xyz - seen.xyz;
+        vec3 side = normalize(cross(ahead, seen.xyz));
+        float surge = pow(0.5 + 0.5 * sin(t * 12.0 - time * 9.0 + style.x), 4.0);
+        seen.xyz += side * position.y * (0.6 + 0.6 * surge + 0.7 * beat) * power;
+        vBright = (0.45 + 0.6 * surge + 0.5 * beat) * power;
+        gl_Position = projectionMatrix * seen;
+      }`,
+    fragmentShader: `
+      varying float vBright;
+      void main() {
+        gl_FragColor = vec4(vec3(0.75, 0.5, 1.0) * vBright, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }));
+
+  const middle = new THREE.Group();
+  middle.position.y = CRYSTAL.y;
+  middle.add(gem, shield, tendrils);
+  group.add(middle);
+  let turn = 0;
+
+  return {
+    setTendrils(stages) {
+      if (uniforms.stages.value === stages && tendrils.geometry.attributes.position) return;
+      uniforms.stages.value = stages;
+      tendrils.geometry.dispose();
+      tendrils.geometry = createTendrilShape(Math.min(stages * CRYSTAL.tendrils, MOST_TENDRILS));
+    },
+
+    // heat is the power left for each stage.
+    update(heat, beat, dt) {
+      const power = heat.reduce((sum, value) => sum + value, 0) / heat.length;
+      // Wraps at a point where the pattern is not in the middle of anything noticeable.
+      uniforms.time.value = (uniforms.time.value + dt) % 1000;
+      uniforms.beat.value = beat * Math.min(1, power * 2);
+      uniforms.power.value = power;
+      heat.forEach((value, i) => { uniforms.stagePower.value[i] = value; });
+      // It turns more slowly as the power goes, and sinks a little once it is off.
+      turn += dt * (0.05 + 0.45 * power);
+      gem.rotation.y = turn;
+      gem.position.y = Math.sin(uniforms.time.value * 0.9) * 0.05 * power - (1 - power) * 0.12;
+      shield.visible = tendrils.visible = power > 0.01;
+    },
+  };
 }
 
 // ---------------------------------------------------------------- the beat
@@ -329,19 +594,21 @@ const shutdown = {
     });
     const boxes = [];
     const lamps = [];
-    this.panels = SHUTDOWN_SIDES.map((side, index) => {
-      const { width, depth, screenWidth, screenHeight } = CONSOLE;
+    this.panels = SHUTDOWN_ANGLES.map((angle) => {
+      const { width, depth, boardHeight, screenWidth, screenHeight, screenY, screenZ } = CONSOLE;
       const place = new THREE.Group();
-      const middle = sideMatrix(side).multiply(new THREE.Matrix4().makeTranslation(consoleShift(index), 0, 0));
+      const middle = consoleMatrix(angle);
       place.applyMatrix4(middle);
       group.add(place);
       const add = (color, ...at) => boxes.push({ color, matrix: middle.clone().multiply(placed(...at)) });
-      add(0x4a4247, 0, 0.42, -depth / 2 - 0.02, width - 0.1, 0.84, depth - 0.06);
-      add(0x2c2a33, 0, 1.75, -depth + 0.08, screenWidth + 0.08, screenHeight + 0.08, 0.14);
+      const top = boardHeight - 0.26;
+      add(0x4a4247, 0, top / 2, -depth / 2 - 0.02, width - 0.1, top, depth - 0.06);
+      add(0x2c2a33, 0, screenY, screenZ - 0.05, screenWidth + 0.08, screenHeight + 0.08, 0.08);
+      add(0x4a4247, 0, screenY - 0.3, screenZ - 0.12, 0.3, 0.7, 0.08);
 
       // The board leans back a little, to face someone standing in front of it.
       const board = new THREE.Group();
-      board.position.set(0, 1.1, -0.2);
+      board.position.set(0, boardHeight, -0.2);
       board.rotation.x = -0.42;
       place.add(board);
       board.updateMatrix();
@@ -349,13 +616,13 @@ const shutdown = {
       lamps.push({ color: 0xffffff, matrix: middle.clone().multiply(board.matrix).multiply(placed(0.44, 0, 0.01, 0.12, 0.12, 0.03)) });
 
       const screen = addPanel(screenWidth, screenHeight, 700, place);
-      screen.mesh.position.set(0, 1.75, -depth + 0.155);
+      screen.mesh.position.set(0, screenY, screenZ - 0.005);
       // The bar that sweeps along the beats.
       const marker = new THREE.Mesh(new THREE.BoxGeometry(0.012, 1, 0.004), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-      marker.position.z = -depth + 0.16;
+      marker.position.z = screenZ;
       marker.visible = false;
       place.add(marker);
-      return { side, place, board, screen, marker };
+      return { place, board, screen, marker };
     });
     drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
     const lampShape = new THREE.CylinderGeometry(0.5, 0.5, 1, 20).rotateX(Math.PI / 2);
@@ -597,7 +864,7 @@ const shutdown = {
       const x = layout.left + (at - row * layout.columns) * layout.size;
       const y = layout.top + (row + 0.5) * layout.size;
       marker.position.x = (x / layout.width - 0.5) * CONSOLE.screenWidth;
-      marker.position.y = 1.75 + (0.5 - y / layout.height) * CONSOLE.screenHeight;
+      marker.position.y = CONSOLE.screenY + (0.5 - y / layout.height) * CONSOLE.screenHeight;
       marker.scale.y = (layout.size / layout.height) * CONSOLE.screenHeight;
     });
 
@@ -717,13 +984,14 @@ const shutdown = {
 // ---------------------------------------------------------------- the engine room
 
 const engineRoom = {
-  hint: 'Walk around the reactor · Click the buttons, or press 1 to 0 · Q and E turn · R stops the puzzle · N for a new game · Esc for menu',
+  hint: 'Walk around the crystal · Click the buttons, or press 1 to 0 · Q and E turn · R stops the puzzle · N for a new game · Esc for menu',
   start: { x: RING_CENTER.x, z: RING_CENTER.z + RING.radius - 0.9 },
   group: new THREE.Group(),
   puzzle: shutdown,                  // the one being played; more will follow it
   exit: null,                        // the door to the bridge
   shutter: 0,                        // the way in: 0 is open, 1 is shut
-  heat: [],                          // how bright each band of the reactor is, from 1 to 0
+  crystal: null,
+  heat: [],                          // the power left for each stage of the puzzles, from 1 to 0
 
   build() {
     const { group } = this;
@@ -735,18 +1003,14 @@ const engineRoom = {
 
     this.gate = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, DOOR.height, 0.08), new THREE.MeshLambertMaterial({ color: 0x8d7f7c }));
     group.add(this.gate);
-    // What hides things from a pointer. Unseen, and simpler than what is drawn.
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(RING.core, RING.core, RING.height, RING.sides), new THREE.MeshBasicMaterial());
-    core.position.y = RING.height / 2;
-    core.visible = false;
-    group.add(core);
+    this.crystal = createCrystal(group);
 
     // This door is placed in the coordinates of the whole station, like the cargo bay's.
     const outside = new THREE.Group();
     outside.position.copy(group.position).negate();
     group.add(outside);
     this.exit = createDoor(outside, RING_CENTER.z - RING.radius, EXIT_BUTTON_OUT);
-    this.blockers = [shell, core, this.gate, this.exit.mesh];
+    this.blockers = [shell, this.gate, this.exit.mesh];
 
     // End of the passage, until the bridge exists.
     const notice = addPanel(1.3, 0.6, 320, outside);
@@ -763,56 +1027,12 @@ const engineRoom = {
     group.updateMatrixWorld(true);
   },
 
-  // The reactor has one glowing band for each stage of the puzzles.
-  buildCore(count) {
-    if (this.bands) {
-      if (this.bands.count === count) return;
-      for (const mesh of [this.bands, this.collars]) {
-        mesh.removeFromParent();
-        mesh.dispose();
-      }
-    }
-    const { core, height, sides } = RING;
-    const bottom = 0.35;
-    const size = (height - bottom - 0.4) / count;
-    this.coreShape = this.coreShape || new THREE.CylinderGeometry(1, 1, 1, sides * 2, 1, true);
-    this.collarShape = this.collarShape || new THREE.CylinderGeometry(1, 1, 1, sides * 2);
-    this.coreMaterial = this.coreMaterial || new THREE.MeshBasicMaterial({
-      map: createTexture(512, 128, (ctx, w, h) => {
-        const random = createRandom(5);
-        ctx.fillStyle = '#c8c8c8';
-        ctx.fillRect(0, 0, w, h);
-        for (let i = 0; i < 90; i++) {
-          ctx.fillStyle = random() < 0.5 ? 'rgba(255, 255, 255, 0.35)' : 'rgba(0, 0, 0, 0.16)';
-          ctx.fillRect(random() * w, 0, 2 + random() * 9, h);
-        }
-        // Dimmer towards the edges of the band.
-        const edges = ctx.createLinearGradient(0, 0, 0, h);
-        edges.addColorStop(0, 'rgba(0, 0, 0, 0.6)');
-        edges.addColorStop(0.3, 'rgba(0, 0, 0, 0)');
-        edges.addColorStop(0.7, 'rgba(0, 0, 0, 0)');
-        edges.addColorStop(1, 'rgba(0, 0, 0, 0.6)');
-        ctx.fillStyle = edges;
-        ctx.fillRect(0, 0, w, h);
-      }),
-    });
-    this.collarMaterial = this.collarMaterial || new THREE.MeshLambertMaterial();
-    const at = (i) => bottom + i * size;
-    this.bands = drawCopies(this.group, this.coreShape, this.coreMaterial, Array.from({ length: count }, (_, i) => ({
-      color: 0xffffff, matrix: placed(0, at(i) + size / 2, 0, core, size, core),
-    })));
-    const collars = Array.from({ length: count - 1 }, (_, i) => ({ color: 0x4d4348, matrix: placed(0, at(i + 1), 0, core + 0.08, 0.14, core + 0.08) }));
-    collars.push({ color: 0x4d4348, matrix: placed(0, bottom / 2, 0, core + 0.25, bottom, core + 0.25) });
-    collars.push({ color: 0x4d4348, matrix: placed(0, height - 0.2, 0, core + 0.25, 0.4, core + 0.25) });
-    this.collars = drawCopies(this.group, this.collarShape, this.collarMaterial, collars);
-  },
-
   newGame(random, level) {
     pulse.setTempo(level.rhythm.bpm);
     shutdown.drawnGame = (shutdown.drawnGame || 0) + 1;
     shutdown.restarting = false;
     shutdown.newGame(level.shutdown, level.rhythm, random);
-    this.buildCore(shutdown.stages.length);
+    this.crystal.setTendrils(shutdown.stages.length);
     this.heat = shutdown.stages.map(() => 1);
     setDoor(this.exit, 'locked');
     this.exit.slide = 0;
@@ -845,7 +1065,7 @@ const engineRoom = {
   isBlocked(x, z) {
     const margin = 0.25;
     const { side, across, out, distance } = this.measure(x, z);
-    if (distance < RING.rail + margin) return true;
+    if (distance < RING.keepOut) return true;
     if (out < RING.radius - margin) return false;
     if (across > DOOR.width / 2 - margin) return true;
     if (side === ENTRY_SIDE) return this.shutter > 0;
@@ -920,17 +1140,10 @@ const engineRoom = {
     shutdown.draw(time, holders, dt);
     updateDoor(this.exit, holders, dt);
 
-    // Finished bands go dark from the top down, and the rest beat like a heart.
-    const strength = pulse.strength(time);
-    const color = new THREE.Color();
-    this.glow.material.color.setRGB(1, 0.42, 0.12).multiplyScalar(shutdown.state === 'done' ? 0.08 : 0.15 + strength);
-    this.heat = this.heat.map((heat, i) => {
-      const band = this.heat.length - 1 - i;
-      const next = THREE.MathUtils.clamp(heat + (i < shutdown.stage ? -dt : dt) / 0.8, 0, 1);
-      color.setRGB(0.05, 0.07, 0.11).lerp(new THREE.Color(1.5, 0.5, 0.12).multiplyScalar(0.55 + 0.6 * strength), next);
-      this.bands.setColorAt(band, color);
-      return next;
-    });
-    this.bands.instanceColor.needsUpdate = true;
+    // Each finished stage cuts off some of the energy, until the crystal goes dark.
+    this.heat = this.heat.map((heat, i) => THREE.MathUtils.clamp(heat + (i < shutdown.stage ? -dt : dt) / 0.8, 0, 1));
+    this.crystal.update(this.heat, pulse.strength(time), dt);
+    const lit = shutdown.state === 'done' ? 0.08 : 0.15 + 0.8 * pulse.strength(time);
+    this.glow.material.color.setRGB(0.5, 0.2, 1).multiplyScalar(lit);
   },
 };

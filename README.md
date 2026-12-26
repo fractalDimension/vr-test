@@ -1,6 +1,6 @@
 # Space Station Escape
 
-A WebXR escape room built with [three.js](https://threejs.org), for a VR headset's browser or a laptop with mouse and keyboard. You start locked in the cargo bay. Solve its puzzle and the light above the engine room door turns green. Then press the button beside the door to open it. Shut down the reactor there to open the door to the bridge, which is not built yet.
+A WebXR escape room built with [three.js](https://threejs.org), for a VR headset's browser or a laptop with mouse and keyboard. You start locked in the cargo bay. Solve its puzzle and the light above the engine room door turns green. Then press the button beside the door to open it. Shut down its crystal to open the door to the bridge, which is not built yet.
 
 ## The puzzles
 
@@ -20,9 +20,9 @@ Each playthrough picks one of these at random.
 
 ### Engine room
 
-The room is a ring around the reactor. Its puzzles follow one beat, which you hear, and see in the lamps, the strips along the wall and the reactor. More puzzles will follow this one, to be solved one after the other.
+The room is a ring around a floating crystal, held in a force field and fed by tendrils of energy from the ceiling. The consoles stand around it. Its puzzles follow one beat, which you hear, and see in the lamps, the strips along the wall and the crystal. More puzzles will follow this one. Each will rise out of a hatch in the floor once the one before it is solved.
 
-- **Shutdown:** press the blue start button. Watch the sequence of symbols (eye), wait for the four dots, then press the same symbols on the beat (hand). Two small symbols share a beat, and one with a bar has to be held down. Later stages hide the sequence during your turn, and split it between two panels. A mistake restarts the stage, or on hard the whole puzzle. Each finished stage darkens a part of the reactor.
+- **Shutdown:** press the blue start button. Watch the sequence of symbols (eye), wait for the four dots, then press the same symbols on the beat (hand). Two small symbols share a beat, and one with a bar has to be held down. Later stages hide the sequence during your turn, and split it between two panels. A mistake restarts the stage, or on hard the whole puzzle. Each finished stage cuts off some of the tendrils, until the crystal goes dark.
 
 The game learns how late your presses arrive, up to 0.15 seconds, and makes up for it.
 
