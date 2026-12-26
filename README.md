@@ -1,10 +1,14 @@
 # Space Station Escape
 
-A WebXR escape room built with [three.js](https://threejs.org), for a VR headset's browser or a laptop with mouse and keyboard. You start locked in the cargo bay. Solve its puzzle and the light above the engine room door turns green. Then press the button beside the door to open it. The engine room and the bridge are not built yet.
+A WebXR escape room built with [three.js](https://threejs.org), for a VR headset's browser or a laptop with mouse and keyboard. You start locked in the cargo bay. Solve its puzzle and the light above the engine room door turns green. Then press the button beside the door to open it. Shut down the reactor there to open the door to the bridge, which is not built yet.
 
 ## The puzzles
 
-Each playthrough picks one of these at random and makes a new version that can always be solved. Choose easy, medium or hard in the start menu. `LEVELS` at the top of `game.js` says what each one changes.
+Every puzzle is a new version that can always be solved. Choose easy, medium or hard in the start menu. `LEVELS` at the top of `game.js` says what each one changes.
+
+### Cargo bay
+
+Each playthrough picks one of these at random.
 
 - **Cargo clues:** crates are scattered around the room, with symbols that show what is in each. Picture rules on a notepad, which you also have to find, say which pad each one goes on. Hold a button to bring the notepad up to your face. There is exactly one answer.
   - A crate, an arrow and the pads: it goes on a green pad, or not on the crossed out one.
@@ -14,7 +18,15 @@ Each playthrough picks one of these at random and makes a new version that can a
 - **Power routing:** power channels wind between tiles all around the room. Walk up to the tiles and turn them to join up a line from the generator to the door.
 - **Crystal scanner:** a hologram in the middle of the room shows a crystal, and one of the boxes holds it. The scanner paints the flat outline of what is inside on the side you point at, and it soon fades. One side is never enough to be sure, so walk around the boxes. Then put the right one on the loading pad.
 
-Add `?shipment=1234` to the address to replay the puzzle with that number, shown in the corner of the screen. Add `?puzzle=cargo`, `power` or `scanner` to choose the type, and `?difficulty=easy`, `medium` or `hard`. Join several with `&`.
+### Engine room
+
+The room is a ring around the reactor. Its puzzles follow one beat, which you hear, and see in the lamps, the strips along the wall and the reactor. More puzzles will follow this one, to be solved one after the other.
+
+- **Shutdown:** press the blue start button. Watch the sequence of symbols (eye), wait for the four dots, then press the same symbols on the beat (hand). Two small symbols share a beat, and one with a bar has to be held down. Later stages hide the sequence during your turn, and split it between two panels. A mistake restarts the stage, or on hard the whole puzzle. Each finished stage darkens a part of the reactor.
+
+The game learns how late your presses arrive, up to 0.15 seconds, and makes up for it.
+
+Add `?shipment=1234` to the address to replay the puzzle with that number, shown in the corner of the screen. Add `?puzzle=cargo`, `power` or `scanner` to choose the type, `?difficulty=easy`, `medium` or `hard`, and `?room=engine` to start in the engine room. Join several with `&`.
 
 ## Try it on a laptop
 
@@ -37,6 +49,8 @@ VR itself needs an `https://` address, such as the GitHub Pages site.
 | Pick up a scanned box | F or right-click | Hold grip |
 | Place it | Look at a pad and click | Let go over a pad |
 | Turn a tile | Click it | Point and pull the trigger |
+| Press a symbol | Click it, or 1 to 4 for the left panel and 5 to 8 for the right (on hard 1 to 5 and 6 to 0) | Point and pull the trigger |
+| Start the shutdown | Click the blue button, or Enter | Point and pull the trigger |
 | Throw | Right-click or F | Let go while swinging |
 | Open the solved door | Click the button beside it | Point at the button and pull the trigger |
 | Put everything back | R | A |
@@ -46,6 +60,7 @@ VR itself needs an `https://` address, such as the GitHub Pages site.
 
 - `index.html` and `style.css`: the start menu
 - `puzzles.js`: makes the puzzles
+- `engine.js`: the engine room and its puzzles
 - `game.js`: the rest of the game; speeds and sizes are at the top
 - `tests/`: puzzle checks, run with `node --test tests/*.test.js`
 - `vendor/three.min.js`: three.js 0.188.0, bundled as one plain script for older headset browsers. To rebuild it, install `three@0.188.0` and `esbuild` with npm and run:

@@ -1,6 +1,6 @@
 'use strict';
 /* global THREE, createRandom, shuffle, createMatchPuzzle, createRoutePuzzle, traceRoute,
-   createScannerPuzzle, tileEdges, createWiring, LEFT, RIGHT */
+   createScannerPuzzle, tileEdges, createWiring, LEFT, RIGHT, engineRoom */
 
 // ---------------------------------------------------------------- settings
 
@@ -14,18 +14,46 @@ const LEVELS = {
     // of the wall ahead. Every tile is then moved about at random.
     power: { columns: [1.3, 5.9, 9.9, 13.1, 18.9, 24.65], rows: 3 },
     scanner: { boxes: 3, chunks: 0 },               // 3 to 5 boxes; no chunks means simple six-sided crystals
+    // The engine room's shared beat. window is how many seconds early or late still counts, and
+    // restart is what a mistake sends you back to: the 'stage' or the whole 'puzzle'.
+    rhythm: { bpm: 70, window: 0.2, restart: 'stage' },
+    // buttons: on each panel, up to 5. hits: presses in a row to clear a stage. Each stage lists
+    // the pieces its sequence is made of, whether it is hidden while you play it back, and how
+    // often it changes over to the other panel.
+    shutdown: {
+      buttons: 4, hits: 4,
+      stages: [{ pieces: ['tap', 'rest'] }, { pieces: ['tap', 'rest'], hidden: true }],
+    },
   },
   medium: {
     name: 'Medium',
     cargo: { pads: 5, exactClues: 1, hidden: true },
     power: { columns: [1.3, 5.9, 9.1, 10.8, 12.5, 14.2, 15.9, 18.9, 24.65], rows: 3 },
     scanner: { boxes: 4, chunks: 5, sharedViews: 1 }, // sharedViews: outlines each decoy has in common
+    rhythm: { bpm: 90, window: 0.15, restart: 'stage' },
+    shutdown: {
+      buttons: 4, hits: 6,
+      stages: [
+        { pieces: ['tap', 'rest'] },
+        { pieces: ['tap', 'rest', 'double'], hidden: true },
+        { pieces: ['tap', 'double'], hidden: true, changes: 1 },
+      ],
+    },
   },
   hard: {
     name: 'Hard',
     cargo: { pads: 6, exactClues: 0, hidden: true },
     power: { columns: [1.3, 5.5, 6.6, 8.7, 9.8, 10.9, 12, 13.1, 14.2, 15.3, 16.4, 18.4, 19.5, 24.65], rows: 3 },
     scanner: { boxes: 5, chunks: 6, sharedViews: 2 },
+    rhythm: { bpm: 110, window: 0.11, restart: 'puzzle' },
+    shutdown: {
+      buttons: 5, hits: 8,
+      stages: [
+        { pieces: ['tap', 'rest', 'double'] },
+        { pieces: ['tap', 'rest', 'double', 'hold'], hidden: true },
+        { pieces: ['tap', 'double', 'hold'], hidden: true, changes: 2 },
+      ],
+    },
   },
 };
 const CRATE_SIZE = 0.32;      // metres
@@ -48,6 +76,7 @@ const menu = document.getElementById('menu');
 const statusText = document.getElementById('status');
 const playButton = document.getElementById('play');
 const levelInputs = document.querySelectorAll('input[name="level"]');
+const roomInputs = document.querySelectorAll('input[name="room"]');
 const vrButton = document.getElementById('enter-vr');
 const crosshair = document.getElementById('crosshair');
 const hint = document.getElementById('hint');
@@ -87,6 +116,8 @@ scene.add(new THREE.HemisphereLight(0xe4efff, 0x5a6472, 2.3));
 const lamp = new THREE.DirectionalLight(0xffffff, 1.3);
 lamp.position.set(2, 6, 4);
 scene.add(lamp);
+const cargoBay = new THREE.Group(); // everything in the first room, hidden once you have left it
+scene.add(cargoBay);
 
 const material = (color) => new THREE.MeshLambertMaterial({ color });
 
@@ -117,7 +148,7 @@ function addWallWithOpening(color, width, thickness, left, right, bottom, top) {
   shape.holes.push(rectangle(new THREE.Path(), left, bottom, right, top));
   const geometry = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
   const mesh = new THREE.Mesh(geometry.translate(0, 0, -thickness), material(color));
-  scene.add(mesh);
+  cargoBay.add(mesh);
   walls.push(mesh);
   return mesh;
 }
@@ -130,12 +161,11 @@ function buildRoom() {
   const middle = height / 2;
   const outerX = x + WALL / 2;
   const outerZ = z + WALL / 2;
-  const farZ = -z - WALL * 1.5;
   const doorLeft = DOOR.x - DOOR.width / 2;
   const doorRight = DOOR.x + DOOR.width / 2;
 
-  addBox(0x5c6878, 0, -0.1, -WALL, x * 2, 0.2, z * 2 + WALL * 2, false);          // floor
-  addBox(0x65748a, 0, height + 0.5, -WALL, x * 2, 1, z * 2 + WALL * 2);           // ceiling
+  addBox(0x5c6878, 0, -0.1, -WALL / 2, x * 2, 0.2, z * 2 + WALL, false);           // floor
+  addBox(0x65748a, 0, height + 0.5, -WALL / 2, x * 2, 1, z * 2 + WALL);           // ceiling
   // The wall on the left looks thin, so the window is not a tunnel, but blocks as one thick wall.
   solids.push(createBox(wall, -outerX, middle, 0, WALL, height, z * 2));
   {
@@ -160,7 +190,6 @@ function buildRoom() {
     createBox(wall, (x + doorRight) / 2, middle, -outerZ, x - doorRight, height, WALL),
     createBox(wall, DOOR.x, (DOOR.height + height) / 2, -outerZ, DOOR.width, height - DOOR.height, WALL),
   );
-  addBox(0x39465a, 0, middle, farZ, x * 2, height, WALL);
 
   // Skirting, ribs and ceiling lights.
   for (const side of [-1, 1]) {
@@ -183,13 +212,13 @@ function buildRoom() {
 }
 buildRoom();
 
-function drawBoxes(list, boxMaterial) {
+function drawBoxes(list, boxMaterial, parent = cargoBay) {
   const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), boxMaterial, list.length);
   list.forEach(({ color, position, half }, i) => {
     mesh.setMatrixAt(i, new THREE.Matrix4().makeScale(half.x * 2, half.y * 2, half.z * 2).setPosition(position));
     mesh.setColorAt(i, new THREE.Color(color));
   });
-  scene.add(mesh);
+  parent.add(mesh);
   return mesh;
 }
 
@@ -260,7 +289,7 @@ const containerMesh = drawBoxes(containers, new THREE.MeshLambertMaterial({ map:
   const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
   const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x475262 }));
   lines.position.y = 0.004;
-  scene.add(lines);
+  cargoBay.add(lines);
 }
 
 // ---------------------------------------------------------------- outside the window
@@ -283,7 +312,7 @@ const containerMesh = drawBoxes(containers, new THREE.MeshLambertMaterial({ map:
   const geometry = new THREE.BufferGeometry()
     .setAttribute('position', new THREE.Float32BufferAttribute(points, 3))
     .setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  scene.add(new THREE.Points(geometry, new THREE.PointsMaterial({ size: 2.5, sizeAttenuation: false, vertexColors: true })));
+  cargoBay.add(new THREE.Points(geometry, new THREE.PointsMaterial({ size: 2.5, sizeAttenuation: false, vertexColors: true })));
 
   // The day and night sides are painted on, so the planet costs nothing to light.
   const surface = createTexture(1024, 512, (ctx, w, h) => {
@@ -323,13 +352,13 @@ const containerMesh = drawBoxes(containers, new THREE.MeshLambertMaterial({ map:
   const planet = new THREE.Mesh(new THREE.SphereGeometry(12, 48, 32), new THREE.MeshBasicMaterial({ map: surface }));
   planet.position.set(-54, -1, -25);
   planet.rotation.set(0.25, -1.75, 0.3);
-  scene.add(planet);
+  cargoBay.add(planet);
 }
 
 // ---------------------------------------------------------------- signs and screens
 
 // A flat picture in the scene. Call draw() with a function that paints it.
-function addPanel(width, height, pixelsPerMetre) {
+function addPanel(width, height, pixelsPerMetre, parent = cargoBay) {
   const picture = document.createElement('canvas');
   picture.width = Math.round(width * pixelsPerMetre);
   picture.height = Math.round(height * pixelsPerMetre);
@@ -338,7 +367,7 @@ function addPanel(width, height, pixelsPerMetre) {
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 4;
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), new THREE.MeshBasicMaterial({ map: texture }));
-  scene.add(mesh);
+  parent.add(mesh);
   const draw = (paint) => {
     ctx.fillStyle = COLORS.background;
     ctx.fillRect(0, 0, picture.width, picture.height);
@@ -376,22 +405,7 @@ function drawHelpSign(lines) {
   });
 }
 
-// End of the passage, until the next room exists.
-{
-  const notice = addPanel(1.3, 0.6, 320);
-  notice.mesh.position.set(DOOR.x, 1.5, -ROOM.z - WALL + 0.02);
-  notice.draw((ctx, w) => {
-    ctx.textAlign = 'center';
-    ctx.fillStyle = COLORS.amber;
-    ctx.font = font(44, 600);
-    ctx.fillText('Engine room', w / 2, 84);
-    ctx.fillStyle = COLORS.text;
-    ctx.font = font(32);
-    ctx.fillText('Still being built', w / 2, 140);
-  });
-}
-
-// ---------------------------------------------------------------- engine room door
+// ---------------------------------------------------------------- doors
 
 // A soft round glow, to be tinted by whatever uses it.
 function createGlowTexture() {
@@ -404,85 +418,89 @@ function createGlowTexture() {
   });
 }
 
-const door = {
-  state: 'locked', // then 'ready' once the puzzle is solved, and 'open' once the button is pressed
-  dead: false, // without power
-  time: 0,
-  slide: 0, // 0 is shut, 1 is fully open
-  // While shut, the whole passage counts as solid.
-  solid: {
-    position: new THREE.Vector3(DOOR.x, DOOR.height / 2, -ROOM.z - WALL / 2),
-    half: new THREE.Vector3(DOOR.width / 2, DOOR.height / 2, WALL / 2),
-  },
-  light: new THREE.Mesh(new THREE.SphereGeometry(0.13, 20, 12), new THREE.MeshBasicMaterial()),
-};
-door.mesh = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, DOOR.height, 0.1), material(0xa9b8cc));
-{
-  door.stripe = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, 0.12, 0.11), material(0x8c9db3));
+// A sliding door with a light above it and a button beside it, in a wall that faces the player's
+// start. All doors are the same size and at the same x; wallZ is the front of the wall,
+// and the button may stand out from it.
+function createDoor(parent, wallZ, buttonOut = 0) {
+  const door = {
+    state: 'locked', // then 'ready' once the puzzle is solved, and 'open' once the button is pressed
+    dead: false, // without power
+    time: 0,
+    slide: 0, // 0 is shut, 1 is fully open
+    // While shut, the whole passage counts as solid.
+    solid: {
+      position: new THREE.Vector3(DOOR.x, DOOR.height / 2, wallZ - WALL / 2),
+      half: new THREE.Vector3(DOOR.width / 2, DOOR.height / 2, WALL / 2),
+    },
+    light: new THREE.Mesh(new THREE.SphereGeometry(0.13, 20, 12), new THREE.MeshBasicMaterial()),
+    mesh: new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, DOOR.height, 0.1), material(0xa9b8cc)),
+    stripe: new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, 0.12, 0.11), material(0x8c9db3)),
+  };
   door.mesh.add(door.stripe);
   // Light strips set into the door frame.
   const side = DOOR.width / 2 + 0.09;
   door.strips = drawBoxes([
-    createBox(0xffffff, DOOR.x - side, DOOR.height / 2 + 0.05, -ROOM.z + 0.1, 0.05, DOOR.height - 0.1, 0.02),
-    createBox(0xffffff, DOOR.x + side, DOOR.height / 2 + 0.05, -ROOM.z + 0.1, 0.05, DOOR.height - 0.1, 0.02),
-    createBox(0xffffff, DOOR.x, DOOR.height + 0.09, -ROOM.z + 0.1, DOOR.width + 0.23, 0.05, 0.02),
-  ], new THREE.MeshBasicMaterial());
-  door.mesh.position.set(DOOR.x, DOOR.height / 2, -ROOM.z - 0.08);
-  door.light.position.set(DOOR.x, DOOR.height + 0.5, -ROOM.z + 0.1);
+    createBox(0xffffff, DOOR.x - side, DOOR.height / 2 + 0.05, wallZ + 0.1, 0.05, DOOR.height - 0.1, 0.02),
+    createBox(0xffffff, DOOR.x + side, DOOR.height / 2 + 0.05, wallZ + 0.1, 0.05, DOOR.height - 0.1, 0.02),
+    createBox(0xffffff, DOOR.x, DOOR.height + 0.09, wallZ + 0.1, DOOR.width + 0.23, 0.05, 0.02),
+  ], new THREE.MeshBasicMaterial(), parent);
+  door.mesh.position.set(DOOR.x, DOOR.height / 2, wallZ - 0.08);
+  door.light.position.set(DOOR.x, DOOR.height + 0.5, wallZ + 0.1);
 
   door.glow = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.1), new THREE.MeshBasicMaterial({
     map: createGlowTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   }));
   door.glow.position.copy(door.light.position);
-  scene.add(door.mesh, door.light, door.glow);
+  parent.add(door.mesh, door.light, door.glow);
+
+  const position = new THREE.Vector3(DOOR.x - DOOR.width / 2 - 0.4, 1.35, wallZ + buttonOut + 0.12);
+  const { x, y, z } = position;
+  door.button = {
+    position,
+    pressed: 0,                      // 1 when just pushed in, then back to 0
+    refused: 0,                      // seconds left of the red flash
+    plate: drawBoxes([
+      createBox(0x4a586c, x, y, z - 0.09, 0.26, 0.26, 0.06),
+      createBox(0x222d3d, x, y, z - 0.055, 0.2, 0.2, 0.02),
+    ], new THREE.MeshLambertMaterial(), parent),
+    cap: new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.075, 0.07, 20).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial()),
+    glow: new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.6), door.glow.material.clone()),
+  };
+  door.button.cap.position.copy(position);
+  door.button.glow.position.set(x, y, z + 0.04);
+  parent.add(door.button.cap, door.button.glow);
+  return door;
 }
 
-// The button beside the door.
-const doorButton = {
-  position: new THREE.Vector3(DOOR.x - DOOR.width / 2 - 0.4, 1.35, -ROOM.z + 0.12),
-  pressed: 0,                        // 1 when just pushed in, then back to 0
-  refused: 0,                        // seconds left of the red flash
-};
-{
-  const { x, y, z } = doorButton.position;
-  doorButton.plate = drawBoxes([
-    createBox(0x4a586c, x, y, -ROOM.z + 0.03, 0.26, 0.26, 0.06),
-    createBox(0x222d3d, x, y, -ROOM.z + 0.065, 0.2, 0.2, 0.02),
-  ], new THREE.MeshLambertMaterial());
-  doorButton.cap = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.075, 0.07, 20).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial());
-  doorButton.cap.position.set(x, y, z);
-  doorButton.glow = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.6), door.glow.material.clone());
-  doorButton.glow.position.set(x, y, z + 0.04);
-  scene.add(doorButton.cap, doorButton.glow);
-}
+const cargoDoor = createDoor(cargoBay, -ROOM.z); // leads to the engine room
 
-function pressDoorButton() {
-  doorButton.pressed = 1;
+function pressDoorButton(door) {
+  door.button.pressed = 1;
   if (door.state === 'ready') {
-    setDoor('open');
-    drawScreen();
+    setDoor(door, 'open');
+    if (door === cargoDoor) drawScreen();
     playTones([392, 587, 784], 0.25);
   } else if (door.state === 'locked') {
-    doorButton.refused = door.dead ? 0 : 0.6;
+    door.button.refused = door.dead ? 0 : 0.6;
     playTones(door.dead ? [110] : [180, 140], 0.2, door.dead ? 'triangle' : 'sawtooth');
   }
 }
 
 // The button, if the raycaster points at it or a hand is close to it, and nothing is in the way.
-function findDoorButton(origin, nearReach) {
+function findDoorButton(door, blockers, origin, nearReach) {
   if (door.state === 'open') return null;
-  const target = { button: true, point: doorButton.position, press: pressDoorButton };
-  if (origin.distanceTo(doorButton.position) < nearReach) return target;
-  const hit = raycaster.intersectObjects([...roomMeshes, doorButton.plate, doorButton.cap], false)[0];
-  return hit && hit.distance < BUTTON_REACH && (hit.object === doorButton.plate || hit.object === doorButton.cap) ? target : null;
+  const target = { button: true, door, point: door.button.position, press: () => pressDoorButton(door) };
+  if (origin.distanceTo(door.button.position) < nearReach) return target;
+  const hit = raycaster.intersectObjects([...blockers, door.button.plate, door.button.cap], false)[0];
+  return hit && hit.distance < BUTTON_REACH && (hit.object === door.button.plate || hit.object === door.button.cap) ? target : null;
 }
 
-function setDoor(state) {
+function setDoor(door, state, dead = false) {
   door.state = state;
   const listed = solids.indexOf(door.solid);
   if (state === 'open' && listed >= 0) solids.splice(listed, 1);
   if (state !== 'open' && listed < 0) solids.push(door.solid);
-  door.dead = state === 'locked' && Boolean(game.type.cutsDoorPower);
+  door.dead = dead;
   let color = state === 'locked' ? COLORS.red : COLORS.green;
   if (door.dead) color = '#2a3340';
   door.light.material.color.set(color);
@@ -493,7 +511,7 @@ function setDoor(state) {
   door.stripe.material.color.set(door.dead ? 0x3b4655 : 0x8c9db3);
 }
 
-function updateDoor(holders, dt) {
+function updateDoor(door, holders, dt) {
   door.time += dt;
   // Without power the lights are out, but stutter now and then.
   if (door.dead) {
@@ -502,21 +520,21 @@ function updateDoor(holders, dt) {
   }
 
   // The button pulses green while it is waiting to be pressed.
-  doorButton.pressed = Math.max(0, doorButton.pressed - dt * 4);
-  doorButton.refused = Math.max(0, doorButton.refused - dt);
-  doorButton.cap.position.z = doorButton.position.z - doorButton.pressed * 0.04;
+  door.button.pressed = Math.max(0, door.button.pressed - dt * 4);
+  door.button.refused = Math.max(0, door.button.refused - dt);
+  door.button.cap.position.z = door.button.position.z - door.button.pressed * 0.04;
   const ready = door.state === 'ready';
-  const aimed = holders.some(({ target }) => target && target.button);
+  const aimed = holders.some(({ target }) => target && target.button && target.door === door);
   let color = 0x7d2d2b;
   if (door.dead) color = 0x39465a;
-  if (doorButton.refused) color = COLORS.red;
+  if (door.button.refused) color = COLORS.red;
   if (door.state !== 'locked') color = COLORS.green;
   const strength = 0.75 + 0.25 * Math.sin(door.time * 6);
-  doorButton.cap.material.color.set(color);
-  if (ready) doorButton.cap.material.color.multiplyScalar(strength);
-  if (aimed) doorButton.cap.material.color.lerp(new THREE.Color(0xffffff), 0.45);
-  doorButton.glow.visible = ready || doorButton.refused > 0;
-  doorButton.glow.material.color.set(color).multiplyScalar(strength);
+  door.button.cap.material.color.set(color);
+  if (ready) door.button.cap.material.color.multiplyScalar(strength);
+  if (aimed) door.button.cap.material.color.lerp(new THREE.Color(0xffffff), 0.45);
+  door.button.glow.visible = ready || door.button.refused > 0;
+  door.button.glow.material.color.set(color).multiplyScalar(strength);
 
   door.slide = THREE.MathUtils.clamp(door.slide + (door.state === 'open' ? dt : -dt) / 1.2, 0, 1);
   // It slides sideways into the wall.
@@ -1157,7 +1175,7 @@ const RIBS = [-3.2, 0.9, 3.2].flatMap((z) => [RIGHT_WALL + z + ROOM.z, LEFT_WALL
 const VIEWS = [
   [RIGHT_WALL + ROOM.z - 2.2, RIGHT_WALL + ROOM.z, 1.4, 2.7],
   [LEFT_WALL + ROOM.z - SPACE_WINDOW.z - SPACE_WINDOW.width / 2, LEFT_WALL + ROOM.z - SPACE_WINDOW.z + SPACE_WINDOW.width / 2, 1.35, 2.75],
-  [WALL_AHEAD + ROOM.x + doorButton.position.x - 0.2, WALL_AHEAD + ROOM.x + doorButton.position.x + 0.2, 1.17, 1.6],
+  [WALL_AHEAD + ROOM.x + cargoDoor.button.position.x - 0.2, WALL_AHEAD + ROOM.x + cargoDoor.button.position.x + 0.2, 1.17, 1.6],
   [WALL_AHEAD + ROOM.x + RACK.x - 1.6, WALL_AHEAD + ROOM.x + RACK.x + 1.6, 1.5, 3.3],
 ];
 
@@ -2057,9 +2075,20 @@ const scannerPuzzle = {
 
 // Each playthrough picks one of these. To add a puzzle, give it the same parts and list it here.
 const puzzleTypes = { cargo: cargoPuzzle, power: powerPuzzle, scanner: scannerPuzzle };
-for (const type of Object.values(puzzleTypes)) scene.add(type.group);
+for (const type of Object.values(puzzleTypes)) cargoBay.add(type.group);
 
-const game = { type: null, level: 'medium', number: 0, solved: false };
+const game = {
+  type: null, level: 'medium', number: 0, solved: false,
+  room: 'cargo',                     // where the player is: 'cargo' or 'engine'
+  startRoom: 'cargo',                // where a new game starts
+};
+
+function enterRoom(room) {
+  game.room = room;
+  for (const object of objects) letGoOf(object);
+  if (scannerPuzzle.model) scannerPuzzle.model.visible = room === 'cargo' && game.type === scannerPuzzle;
+  hint.textContent = room === 'cargo' ? game.type.hint : engineRoom.hint;
+}
 
 function newGame(number = 1000 + Math.floor(Math.random() * 9000), typeName = '') {
   const random = createRandom(number);
@@ -2082,16 +2111,16 @@ function newGame(number = 1000 + Math.floor(Math.random() * 9000), typeName = ''
     type.builtFor = game.level;
   }
   for (const other of Object.values(puzzleTypes)) other.group.visible = other === type;
-  if (scannerPuzzle.model) scannerPuzzle.model.visible = type === scannerPuzzle;
   objects.splice(0, objects.length, ...type.objects);
   solids.push(...type.solids, ...(type.ownContainers ? [] : containers));
   containerMesh.visible = !type.ownContainers;
-  hint.textContent = type.hint;
   drawHelpSign(type.headsetHelp);
 
-  setDoor('locked');
+  setDoor(cargoDoor, 'locked', Boolean(type.cutsDoorPower));
   type.create(random, settings);
   type.reset();
+  engineRoom.newGame(createRandom(number + 1e6), LEVELS[game.level]);
+  enterRoom(game.startRoom);
   moveToStart();
 }
 
@@ -2099,6 +2128,19 @@ function setLevel(level) {
   if (!LEVELS[level]) return;
   game.level = level;
   for (const input of levelInputs) input.checked = input.value === level;
+}
+
+function setStartRoom(room) {
+  if (!['cargo', 'engine'].includes(room)) return;
+  game.startRoom = room;
+  for (const input of roomInputs) input.checked = input.value === room;
+}
+
+for (const input of roomInputs) {
+  input.addEventListener('change', () => {
+    setStartRoom(input.value);
+    newGame();
+  });
 }
 
 for (const input of levelInputs) {
@@ -2109,12 +2151,13 @@ for (const input of levelInputs) {
 }
 
 function resetPuzzle() {
-  if (!game.solved) game.type.reset();
+  if (game.room === 'engine') engineRoom.reset();
+  else if (!game.solved) game.type.reset();
 }
 
 function solveGame() {
   game.solved = true;
-  setDoor('ready');
+  setDoor(cargoDoor, 'ready');
   playTones([523, 659, 784, 1047], 0.3);
 }
 
@@ -2127,7 +2170,7 @@ function drawScreen() {
     ctx.fillText(game.solved ? type.solvedTitle : type.title, 48, 62);
     type.drawBody(ctx);
 
-    const status = game.solved ? { text: door.state === 'open' ? '' : 'Press the button beside the door.', color: COLORS.green } : type.getStatus();
+    const status = game.solved ? { text: cargoDoor.state === 'open' ? '' : 'Press the button beside the door.', color: COLORS.green } : type.getStatus();
     ctx.fillStyle = status.color;
     ctx.font = font(34);
     ctx.fillText(status.text, 48, h - 44);
@@ -2306,7 +2349,7 @@ function headPosition(target) {
 }
 
 function moveToStart() {
-  const { start } = game.type;
+  const { start } = game.room === 'engine' ? engineRoom : game.type;
   rig.position.set(start.x, 0, start.z);
   Object.assign(lastFree, start);
   rig.rotation.y = 0;
@@ -2324,7 +2367,8 @@ function moveToStart() {
 }
 
 function isBlocked(x, z) {
-  if (Math.abs(x) > ROOM.x || z > ROOM.z || z < -ROOM.z - WALL) return true;
+  if (z < -ROOM.z - WALL) return engineRoom.isBlocked(x, z);
+  if (Math.abs(x) > ROOM.x || z > ROOM.z) return true;
   const margin = 0.25;
   // Solids above head height, such as the ceiling, are not in the way.
   return solids.some(({ position, half }) => position.y - half.y < 2
@@ -2380,13 +2424,14 @@ function createHolder(space, restPosition, nearReach) {
 
 const raycaster = new THREE.Raycaster();
 raycaster.far = REACH;
-const roomMeshes = [boxMesh, ...walls, door.mesh];
+const roomMeshes = [boxMesh, ...walls, cargoDoor.mesh];
 
 // What a hand would act on now: an object to pick up, or something to press.
 function findTarget(holder) {
   const origin = new THREE.Vector3().setFromMatrixPosition(holder.space.matrixWorld);
   raycaster.set(origin, new THREE.Vector3(0, 0, -1).transformDirection(holder.space.matrixWorld));
-  const button = findDoorButton(origin, holder.nearReach);
+  if (game.room === 'engine') return engineRoom.findTarget(origin, holder.nearReach);
+  const button = findDoorButton(cargoDoor, roomMeshes, origin, holder.nearReach);
   if (button) return button;
   if (game.solved) return null; // everything else is locked in
   let nearest = null;
@@ -2429,13 +2474,14 @@ function findPad(holder) {
   return nearest;
 }
 
-function grab(holder) {
+// time is when the button went down, in seconds, for the puzzles that need good timing.
+function grab(holder, time = performance.now() / 1000) {
   if (holder.held) return false;
   holder.space.updateWorldMatrix(true, false);
   const target = findTarget(holder);
   if (!target) return false;
   if (target.press) {
-    target.press();
+    target.press(holder, time);
     return true;
   }
   const { object } = target;
@@ -2517,10 +2563,10 @@ function startLaptop() {
   crosshair.hidden = hint.hidden = false;
 }
 
-function toggleGrab() {
+function toggleGrab(time) {
   const object = laptopHolder.held;
   if (!object) {
-    grab(laptopHolder);
+    grab(laptopHolder, time);
     return;
   }
   const pad = findPad(laptopHolder);
@@ -2540,7 +2586,11 @@ function toggleGrab() {
 }
 
 // The main button: a click, or a tap on a touchpad.
-function useMainButton() {
+function useMainButton(time) {
+  if (game.room === 'engine') {
+    grab(laptopHolder, time);
+    return;
+  }
   if (game.type.notepad && game.type.notepad.raised > 0.5) return; // it covers whatever is behind it
   const { held, target } = laptopHolder;
   if (game.type.scan && !held && !(target && target.button)) game.type.scan(camera);
@@ -2549,6 +2599,7 @@ function useMainButton() {
 
 // The second button: a right-click, a two-finger tap or F.
 function useSecondButton() {
+  if (game.room !== 'cargo') return;
   if (game.type.scan) toggleGrab();
   else throwHeld();
 }
@@ -2564,7 +2615,7 @@ function circleBox(side, dt) {
   }
   const facing = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
   const offsetFrom = (object) => new THREE.Vector3().subVectors(rig.position, object.position).setY(0);
-  if (game.type.scan && (!circled || circled.holder)) {
+  if (game.room === 'cargo' && game.type.scan && (!circled || circled.holder)) {
     circled = objects
       .filter((object) => !object.holder && offsetFrom(object).length() < 3.5)
       .map((object) => ({ object, facing: -offsetFrom(object).normalize().dot(facing), distance: offsetFrom(object).length() }))
@@ -2653,12 +2704,16 @@ canvas.addEventListener('mousedown', (event) => {
   if (!playing) return;
   if (event.button === 2) useSecondButton();
   if (event.button !== 0) return;
-  if (dragToLook) drag = { moved: 0 };
-  else useMainButton();
+  // A timed press has to count at once, not when the mouse button comes up.
+  const timed = laptopHolder.target && laptopHolder.target.timed;
+  if (dragToLook && !timed) drag = { moved: 0 };
+  else useMainButton(event.timeStamp / 1000);
 });
 
 document.addEventListener('mouseup', (event) => {
-  if (event.button !== 0 || !drag) return;
+  if (event.button !== 0) return;
+  engineRoom.release(laptopHolder, event.timeStamp / 1000);
+  if (!drag) return;
   if (drag.moved < 6) useMainButton();
   drag = null;
 });
@@ -2673,14 +2728,18 @@ document.addEventListener('keydown', (event) => {
   if (event.code === 'KeyR') resetPuzzle();
   if (event.code === 'KeyN') newGame();
   if (event.code === 'KeyF') useSecondButton();
+  if (game.room === 'engine') engineRoom.pressKey(event.code, event.timeStamp / 1000);
   if (event.code === 'Escape' && dragToLook) showMenu();
 });
-document.addEventListener('keyup', (event) => keys.delete(event.code));
+document.addEventListener('keyup', (event) => {
+  keys.delete(event.code);
+  engineRoom.release(event.code, event.timeStamp / 1000);
+});
 window.addEventListener('blur', () => keys.clear());
 
 function updateLaptop(dt) {
   if (!playing) return;
-  const { notepad } = game.type;
+  const notepad = game.room === 'cargo' && game.type.notepad;
   crosshair.hidden = hint.hidden = Boolean(notepad) && notepad.raised > 0.5;
   const pressed = (...codes) => (codes.some((code) => keys.has(code)) ? 1 : 0);
   const right = pressed('KeyD', 'ArrowRight') - pressed('KeyA', 'ArrowLeft');
@@ -2722,7 +2781,7 @@ const hands = [0, 1].map((index) => {
   // The object stays held while either the grip or the trigger is down.
   const press = (button) => {
     const atDoorButton = hand.target && hand.target.button;
-    if (button === 'trigger' && game.type.scan && isScannerHand(hand) && !atDoorButton) {
+    if (button === 'trigger' && game.room === 'cargo' && game.type.scan && isScannerHand(hand) && !atDoorButton) {
       game.type.scan(space);
       vibrate(hand);
       return;
@@ -2732,6 +2791,7 @@ const hands = [0, 1].map((index) => {
   };
   const letGo = (button) => {
     hand.buttons.delete(button);
+    engineRoom.release(hand, performance.now() / 1000);
     if (hand.buttons.size === 0) release(hand, trailVelocity(hand));
   };
   space.addEventListener('selectstart', () => press('trigger'));
@@ -2854,29 +2914,37 @@ function frame(milliseconds) {
   else updateLaptop(dt);
   rig.updateMatrixWorld(true);
 
+  // The door shuts behind you, so that only one room has to be drawn.
+  if (game.room === 'cargo' && engineRoom.isInside(headPosition(tmpV))) enterRoom('engine');
+  engineRoom.group.visible = game.room === 'engine' || cargoDoor.slide > 0;
+  cargoBay.visible = game.room === 'cargo' || engineRoom.shutter < 1;
+
   for (const holder of holders) updateHolder(holder, dt, time);
   // Short steps keep fast throws from passing through the blocks.
   const steps = Math.ceil(dt / 0.005);
   for (let i = 0; i < steps; i++) stepPhysics(dt / steps);
 
   for (const hand of hands) {
-    hand.body.visible = !(game.type.scan && isScannerHand(hand));
+    hand.body.visible = !(game.room === 'cargo' && game.type.scan && isScannerHand(hand));
     hand.line.visible = !hand.held;
     hand.line.scale.z = hand.target
       ? Math.max(0.1, hand.space.getWorldPosition(tmpV).distanceTo(hand.target.point))
       : REACH;
   }
   updateHighlights(holders);
-  game.type.update(holders, dt);
-  updateDoor(holders, dt);
+  if (game.room === 'cargo') game.type.update(holders, dt);
+  updateDoor(cargoDoor, holders, dt);
+  engineRoom.update(holders, dt, inVr || playing);
   updateShadows();
   renderer.render(scene, camera);
 }
 
 // Add ?shipment=1234 to the address to replay a particular puzzle. ?puzzle=scanner picks its
-// type and ?difficulty=hard its difficulty.
+// type and ?difficulty=hard its difficulty. ?room=engine starts in the engine room.
 const options = new URLSearchParams(window.location.search);
 const requested = Number(options.get('shipment'));
+engineRoom.build();
 setLevel(options.get('difficulty') || game.level);
+setStartRoom(options.get('room') || game.startRoom);
 newGame(Number.isInteger(requested) && requested > 0 ? requested : undefined, options.get('puzzle') || '');
 renderer.setAnimationLoop(frame);
