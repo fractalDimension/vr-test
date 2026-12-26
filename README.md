@@ -4,12 +4,13 @@ A WebXR escape room built with [three.js](https://threejs.org), for a VR headset
 
 ## The puzzles
 
-Each playthrough picks one of these at random and makes a new version that can always be solved.
+Each playthrough picks one of these at random and makes a new version that can always be solved. Choose easy, medium or hard in the start menu. `LEVELS` at the top of `game.js` says what each one changes.
 
-- **Cargo clues:** the screen lists clues about which crate goes on which pad. There is exactly one answer. `PAD_COUNT` at the top of `game.js` (3 to 6) sets the difficulty.
-- **Power routing:** turn the tiles to join up a line from the generator to the door. `ROUTE_SIZE` at the top of `game.js` sets the difficulty.
+- **Cargo clues:** the screen lists clues about which crate goes on which pad. There is exactly one answer.
+- **Power routing:** cables and tiles run right around the room. Walk up to the tiles and turn them to join up a line from the generator to the door.
+- **Crystal scanner:** the screen shows a crystal, and one of the boxes holds it. The scanner paints the flat outline of what is inside on the side you point at, and it soon fades. One side is never enough to be sure, so walk around the boxes. Then put the right one on the loading pad.
 
-Add `?shipment=1234` to the address to replay the puzzle with that number, shown in the corner of the screen. Add `?puzzle=cargo` or `?puzzle=power` to choose the type.
+Add `?shipment=1234` to the address to replay the puzzle with that number, shown in the corner of the screen. Add `?puzzle=cargo`, `power` or `scanner` to choose the type, and `?difficulty=easy`, `medium` or `hard`. Join several with `&`.
 
 ## Try it on a laptop
 
@@ -23,8 +24,11 @@ VR itself needs an `https://` address, such as the GitHub Pages site.
 |---|---|---|
 | Look | Mouse | Your head |
 | Move | W A S D, Shift to run | Left stick |
-| Turn | Mouse | Right stick, in steps |
+| Turn | Mouse, or Q and E | Right stick, in steps |
+| Scan a box | Click it | Right trigger |
+| Walk around a box | Q and E | Walk, or left stick |
 | Pick up a crate | Click it | Hold grip or trigger |
+| Pick up a scanned box | F or right-click | Hold grip |
 | Place it | Look at a pad and click | Let go over a pad |
 | Turn a tile | Click it | Point and pull the trigger |
 | Throw | Right-click or F | Let go while swinging |

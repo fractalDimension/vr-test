@@ -1,10 +1,36 @@
 'use strict';
-/* global THREE, createRandom, shuffle, createMatchPuzzle, createRoutePuzzle, traceRoute */
+/* global THREE, createRandom, shuffle, createMatchPuzzle, createRoutePuzzle, traceRoute,
+   createScannerPuzzle */
 
 // ---------------------------------------------------------------- settings
 
-const PAD_COUNT = 4;          // cargo pads to fill, 3 to 6; more is harder
-const ROUTE_SIZE = { columns: 6, rows: 4 }; // tiles in the power puzzle; more is harder
+// What each difficulty changes. More of anything is harder.
+const LEVELS = {
+  easy: {
+    name: 'Easy',
+    cargo: { pads: 4, exactClues: 1 },              // 3 to 6 pads; an exact clue names the pad outright
+    // Where the tiles go: distances clockwise along the walls from the right of the wall ahead,
+    // then heights, all in metres. They keep clear of the window, the sign and the wall ribs.
+    power: { columns: [1.3, 5.6, 9.9, 13.1, 19.3, 23.9], rows: [3.05, 0.95, 0.45], tile: 0.34 },
+    scanner: { boxes: 3, chunks: 0 },               // 3 to 5 boxes; no chunks means simple six-sided crystals
+  },
+  medium: {
+    name: 'Medium',
+    cargo: { pads: 5, exactClues: 1 },
+    power: { columns: [1.3, 4.4, 6.2, 9.8, 12.5, 15.2, 18.8, 20.4, 23.9], rows: [3.05, 0.95, 0.45], tile: 0.34 },
+    scanner: { boxes: 4, chunks: 5, sharedViews: 1 }, // sharedViews: outlines each decoy has in common
+  },
+  hard: {
+    name: 'Hard',
+    cargo: { pads: 6, exactClues: 0 },
+    power: {
+      columns: [1.3, 4.4, 5.7, 6.7, 9.3, 11.4, 13.6, 15.7, 18.3, 19.3, 20.4, 23.9],
+      rows: [3.4, 2.95, 0.95, 0.45],
+      tile: 0.32,
+    },
+    scanner: { boxes: 5, chunks: 6, sharedViews: 2 },
+  },
+};
 const CRATE_SIZE = 0.32;      // metres
 const EYE_HEIGHT = 1.6;       // metres, laptop mode only (the headset knows your real height)
 const WALK_SPEED = 2.2;       // metres per second
@@ -22,6 +48,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 const menu = document.getElementById('menu');
 const statusText = document.getElementById('status');
 const playButton = document.getElementById('play');
+const levelInputs = document.querySelectorAll('input[name="level"]');
 const vrButton = document.getElementById('enter-vr');
 const crosshair = document.getElementById('crosshair');
 const hint = document.getElementById('hint');
@@ -51,7 +78,6 @@ const DOOR = { x: 2.4, width: 1.6, height: 2.2 };       // in the wall ahead, at
 const RACK = { x: -1.7, z: -ROOM.z + 0.4, height: 0.85, depth: 0.7, spacing: 0.6 };
 const TABLE = { z: 0, height: 0.7, spacing: 0.5 };
 const SPACE_WINDOW = { y: 1.95, z: -1.15, width: 3, height: 1.5 }; // the window, in the wall on the left
-const BOARD = { ...ROUTE_SIZE, tile: 0.28, x: -1.7, y: 0.86 }; // the power puzzle, on the wall ahead
 
 const COLORS = {
   background: '#0d1826', text: '#e8eef5', quiet: '#8fa3b8', amber: '#ffb454', green: '#4dff88', red: '#ff5a4d',
@@ -69,7 +95,7 @@ const material = (color) => new THREE.MeshLambertMaterial({ color });
 // The room is made of plain boxes, all drawn in one go to stay cheap on the headset.
 // Solid boxes are things you can put objects on and cannot walk through.
 const boxes = [];
-const containers = []; // drawn separately because they have a texture
+const containers = []; // in the corners; drawn separately because they have a texture
 const walls = [];      // the two walls with an opening in them
 const solids = [];
 const createBox = (color, x, y, z, width, height, depth) => ({
@@ -83,7 +109,6 @@ function addBox(color, x, y, z, width, height, depth, solid = true) {
 function addContainer(...values) {
   const box = createBox(...values);
   containers.push(box);
-  solids.push(box);
 }
 
 // A wall made in one piece, so there are no joints to see around the opening.
@@ -332,22 +357,21 @@ const screen = addPanel(3.2, 1.8, 320);
 screen.mesh.position.set(RACK.x, 2.4, -ROOM.z + 0.05);
 
 // VR controls, because the web page is not visible inside the headset.
-{
-  const sign = addPanel(2.2, 1.4, 320);
-  sign.mesh.position.set(ROOM.x - 0.05, 1.95, -1.1);
-  sign.mesh.rotation.y = -Math.PI / 2;
-  sign.draw((ctx) => {
+const helpSign = addPanel(2.2, 1.4, 320);
+helpSign.mesh.position.set(ROOM.x - 0.05, 1.95, -1.1);
+helpSign.mesh.rotation.y = -Math.PI / 2;
+
+function drawHelpSign(lines) {
+  helpSign.draw((ctx) => {
     ctx.fillStyle = COLORS.amber;
     ctx.font = font(42, 600);
     ctx.fillText('Headset controls', 36, 66);
     ctx.fillStyle = COLORS.text;
     ctx.font = font(32);
     [
+      ...lines,
       'Left stick: move',
       'Right stick: turn',
-      'Hold grip or trigger: grab a crate',
-      'Let go over a pad: place it',
-      'Point and pull the trigger: turn a tile',
       'A or X: put everything back',
       'Hold B or Y: new puzzle',
     ].forEach((line, i) => ctx.fillText(line, 36, 126 + i * 49));
@@ -460,6 +484,97 @@ function playTones(frequencies, length, type = 'sine') {
 
 // The objects of the puzzle being played.
 const objects = [];
+const shadowGeometry = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
+
+function createObject(group, mesh, size) {
+  const shadow = new THREE.Mesh(shadowGeometry, new THREE.MeshBasicMaterial({
+    color: 0x000000, transparent: true, opacity: 0.25, depthWrite: false,
+  }));
+  group.add(mesh, shadow);
+  return {
+    mesh, shadow, size,
+    position: mesh.position,
+    half: new THREE.Vector3(),       // half the size of its upright bounding box
+    velocity: new THREE.Vector3(),
+    spin: new THREE.Vector3(),
+    home: new THREE.Vector3(),
+    holder: null,                    // the hand carrying it
+    pad: null,                       // the pad it sits on
+  };
+}
+
+function letGoOf(object) {
+  if (object.holder) object.holder.held = null;
+  object.holder = null;
+}
+
+function sendHome(object) {
+  object.position.copy(object.home);
+  object.mesh.quaternion.identity();
+  object.velocity.set(0, 0, 0);
+  object.spin.set(0, 0, 0);
+}
+
+// A place that an object settles into when it is let go there. x, y and z are the middle of its top.
+function createPad(group, index, x, y, z, width, depth, objectSize) {
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(objectSize + 0.14, 0.02, objectSize + 0.14), new THREE.MeshBasicMaterial());
+  plate.position.set(x, y + 0.01, z);
+  group.add(plate);
+  return {
+    index, plate, width, depth,
+    position: new THREE.Vector3(x, y + 0.02 + objectSize / 2, z),
+    // The area that counts as pointing at this pad, including the label below it.
+    area: new THREE.Box3(
+      new THREE.Vector3(x - width / 2, y - 0.35, z - depth / 2),
+      new THREE.Vector3(x + width / 2, y + 0.5, z + depth / 2),
+    ),
+    object: null,
+  };
+}
+
+function clearPad(object) {
+  if (object.pad) object.pad.object = null;
+  object.pad = null;
+}
+
+function placeOnPad(object, pad) {
+  object.pad = pad;
+  pad.object = object;
+  object.position.copy(pad.position);
+  object.mesh.quaternion.identity();
+  object.velocity.set(0, 0, 0);
+  object.spin.set(0, 0, 0);
+  playTones([330], 0.12, 'triangle');
+  game.type.check();
+}
+
+function findNearbyPad(position) {
+  return game.type.pads.find((pad) => !pad.object
+    && Math.abs(position.x - pad.position.x) < pad.width / 2
+    && Math.abs(position.y - pad.position.y) < 0.35
+    && Math.abs(position.z - pad.position.z) < pad.depth / 2) || null;
+}
+
+function putEverythingBack(list) {
+  for (const object of list) {
+    letGoOf(object);
+    clearPad(object);
+    sendHome(object);
+  }
+}
+
+// Frees everything in a group, before it is built again for another difficulty.
+function emptyGroup(group) {
+  group.traverse((item) => {
+    if (item.geometry) item.geometry.dispose();
+    if (item.material) {
+      if (item.material.map) item.material.map.dispose();
+      item.material.dispose();
+    }
+    if (item.isInstancedMesh) item.dispose();
+  });
+  group.clear();
+}
 
 // ---------------------------------------------------------------- cargo clue puzzle
 
@@ -478,153 +593,71 @@ const cargoPuzzle = {
   title: 'Load the rack to open the door',
   solvedTitle: 'Cargo secured',
   hint: 'Click a crate to pick it up, then click a pad to place it · R puts crates back · N for a new puzzle · Esc for menu',
+  headsetHelp: ['Hold grip or trigger: grab a crate', 'Let go over a pad: place it'],
+  highlight: 0x555555,               // glow of the thing you point at
   start: { x: 0, z: 1.25 },          // within arm's reach of the table
   group: new THREE.Group(),          // everything only this puzzle shows
   objects: [],                       // things that can be picked up
-  solids: [
-    createBox(0x3b4759, RACK.x, RACK.height / 2, RACK.z, PAD_COUNT * RACK.spacing + 0.1, RACK.height, RACK.depth),
-    createBox(0x6d7c90, 0, TABLE.height / 2, TABLE.z, PAD_COUNT * TABLE.spacing + 0.2, TABLE.height, 0.6),
-  ],
+  pads: [],
+  solids: [],
   puzzle: null,
   cargo: [],
   full: false,                       // every pad has a crate on it
-};
-scene.add(cargoPuzzle.group);
-cargoPuzzle.group.add(drawBoxes(cargoPuzzle.solids, new THREE.MeshLambertMaterial()));
 
-// Pad numbers along the front of the rack.
-{
-  const width = PAD_COUNT * RACK.spacing;
-  const strip = addPanel(width, 0.24, 400);
-  strip.mesh.position.set(RACK.x, RACK.height - 0.2, RACK.z + RACK.depth / 2 + 0.005);
-  cargoPuzzle.group.add(strip.mesh);
-  strip.draw((ctx, w, h) => {
-    ctx.fillStyle = COLORS.text;
-    ctx.font = font(80, 700);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (let i = 0; i < PAD_COUNT; i++) ctx.fillText(i + 1, ((i + 0.5) / PAD_COUNT) * w, h / 2);
-  });
-}
+  build({ pads: count }) {
+    const { group } = this;
+    const width = count * RACK.spacing;
+    this.solids = [
+      createBox(0x3b4759, RACK.x, RACK.height / 2, RACK.z, width + 0.1, RACK.height, RACK.depth),
+      createBox(0x6d7c90, 0, TABLE.height / 2, TABLE.z, count * TABLE.spacing + 0.2, TABLE.height, 0.6),
+    ];
+    group.add(drawBoxes(this.solids, new THREE.MeshLambertMaterial()));
 
-const crates = cargoPuzzle.objects;
-const crateGeometry = new THREE.BoxGeometry(CRATE_SIZE, CRATE_SIZE, CRATE_SIZE);
-const shadowGeometry = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
+    // Pad numbers along the front of the rack.
+    const strip = addPanel(width, 0.24, 400);
+    strip.mesh.position.set(RACK.x, RACK.height - 0.2, RACK.z + RACK.depth / 2 + 0.005);
+    group.add(strip.mesh);
+    strip.draw((ctx, w, h) => {
+      ctx.fillStyle = COLORS.text;
+      ctx.font = font(80, 700);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < count; i++) ctx.fillText(i + 1, ((i + 0.5) / count) * w, h / 2);
+    });
 
-for (let i = 0; i < PAD_COUNT; i++) {
-  const label = document.createElement('canvas');
-  label.width = label.height = 256;
-  const texture = new THREE.CanvasTexture(label);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
-  const mesh = new THREE.Mesh(crateGeometry, new THREE.MeshLambertMaterial({ map: texture }));
-  const shadow = new THREE.Mesh(shadowGeometry, new THREE.MeshBasicMaterial({
-    color: 0x000000, transparent: true, opacity: 0.25, depthWrite: false,
-  }));
-  cargoPuzzle.group.add(mesh, shadow);
-  crates.push({
-    mesh, shadow, label, texture,
-    size: CRATE_SIZE,
-    position: mesh.position,
-    half: new THREE.Vector3(),       // half the size of its upright bounding box
-    velocity: new THREE.Vector3(),
-    spin: new THREE.Vector3(),
-    home: new THREE.Vector3(),
-    holder: null,                    // the hand carrying it
-    pad: null,                       // the pad it sits on
-  });
-}
+    this.pads = Array.from({ length: count }, (_, i) => createPad(
+      group, i, RACK.x + (i - (count - 1) / 2) * RACK.spacing, RACK.height, RACK.z, RACK.spacing, RACK.depth, CRATE_SIZE,
+    ));
 
-function paintCrate({ label, texture }, { name, color }) {
-  const ctx = label.getContext('2d');
-  ctx.fillStyle = color;
-  ctx.fillRect(0, 0, 256, 256);
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
-  ctx.lineWidth = 16;
-  ctx.strokeRect(8, 8, 240, 240);
-  ctx.fillStyle = '#16202e';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = font(48, 700);
-  ctx.fillText(name, 128, 130);
-  texture.needsUpdate = true;
-}
+    const geometry = new THREE.BoxGeometry(CRATE_SIZE, CRATE_SIZE, CRATE_SIZE);
+    this.objects = this.pads.map(() => {
+      const texture = createTexture(256, 256, () => {});
+      const crate = createObject(group, new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ map: texture })), CRATE_SIZE);
+      return Object.assign(crate, { texture });
+    });
+  },
 
-const pads = Array.from({ length: PAD_COUNT }, (_, i) => {
-  const x = RACK.x + (i - (PAD_COUNT - 1) / 2) * RACK.spacing;
-  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.02, 0.46), new THREE.MeshBasicMaterial());
-  plate.position.set(x, RACK.height + 0.01, RACK.z);
-  cargoPuzzle.group.add(plate);
-  const position = new THREE.Vector3(x, RACK.height + 0.02 + CRATE_SIZE / 2, RACK.z);
-  // The area that counts as pointing at this pad, including its number below.
-  const area = new THREE.Box3(
-    new THREE.Vector3(x - RACK.spacing / 2, RACK.height - 0.35, RACK.z - RACK.depth / 2),
-    new THREE.Vector3(x + RACK.spacing / 2, RACK.height + 0.5, RACK.z + RACK.depth / 2),
-  );
-  return { index: i, plate, position, area, object: null };
-});
-
-function clearPad(object) {
-  if (object.pad) object.pad.object = null;
-  object.pad = null;
-}
-
-function placeOnPad(object, pad) {
-  object.pad = pad;
-  pad.object = object;
-  object.position.copy(pad.position);
-  object.mesh.quaternion.identity();
-  object.velocity.set(0, 0, 0);
-  object.spin.set(0, 0, 0);
-  playTones([330], 0.12, 'triangle');
-  cargoPuzzle.check();
-}
-
-function findNearbyPad(position) {
-  return pads.find((pad) => !pad.object
-    && Math.abs(position.x - pad.position.x) < RACK.spacing / 2
-    && Math.abs(position.y - pad.position.y) < 0.35
-    && Math.abs(position.z - pad.position.z) < RACK.depth / 2) || null;
-}
-
-function sendHome(object) {
-  object.position.copy(object.home);
-  object.mesh.quaternion.identity();
-  object.velocity.set(0, 0, 0);
-  object.spin.set(0, 0, 0);
-}
-
-function letGoOf(object) {
-  if (object.holder) object.holder.held = null;
-  object.holder = null;
-}
-
-Object.assign(cargoPuzzle, {
-  create(random) {
-    this.puzzle = createMatchPuzzle(PAD_COUNT, random);
-    this.cargo = shuffle(CARGO, random).slice(0, PAD_COUNT);
-    const places = shuffle(crates.map((_, i) => i), random);
-    crates.forEach((crate, i) => {
-      paintCrate(crate, this.cargo[i]);
-      crate.home.set((places[i] - (PAD_COUNT - 1) / 2) * TABLE.spacing, TABLE.height + CRATE_SIZE / 2, TABLE.z);
+  create(random, { pads: count, exactClues }) {
+    this.puzzle = createMatchPuzzle(count, random, exactClues);
+    this.cargo = shuffle(CARGO, random).slice(0, count);
+    const places = shuffle(this.objects.map((_, i) => i), random);
+    this.objects.forEach((crate, i) => {
+      paintCrate(crate.texture, this.cargo[i]);
+      crate.home.set((places[i] - (count - 1) / 2) * TABLE.spacing, TABLE.height + CRATE_SIZE / 2, TABLE.z);
     });
   },
 
   reset() {
-    for (const crate of crates) {
-      letGoOf(crate);
-      clearPad(crate);
-      sendHome(crate);
-    }
+    putEverythingBack(this.objects);
     this.check();
   },
 
   // Runs whenever a crate is put on a pad or taken off one.
   check() {
     if (game.solved) return;
-    this.full = crates.every((crate) => crate.pad);
+    this.full = this.objects.every((crate) => crate.pad);
     if (this.full) {
-      const at = crates.map((crate) => crate.pad.index);
+      const at = this.objects.map((crate) => crate.pad.index);
       if (this.puzzle.clues.every((clue) => clue.test(at))) solveGame();
       else playTones([180, 140], 0.3, 'sawtooth');
     }
@@ -633,7 +666,7 @@ Object.assign(cargoPuzzle, {
 
   update(holders) {
     const aimed = holders.map((holder) => holder.held && findPad(holder));
-    for (const pad of pads) {
+    for (const pad of this.pads) {
       let color = 0x223044;
       if (pad.object) color = this.full ? 0xff5a4d : 0xffb454;
       if (aimed.includes(pad)) color = 0xffffff;
@@ -643,7 +676,7 @@ Object.assign(cargoPuzzle, {
   },
 
   drawBody(ctx) {
-    const at = crates.map((crate) => (crate.pad ? crate.pad.index : -1));
+    const at = this.objects.map((crate) => (crate.pad ? crate.pad.index : -1));
     this.puzzle.clues.forEach((clue, i) => {
       const y = 146 + i * 58;
       const broken = this.full && !clue.test(at);
@@ -663,101 +696,197 @@ Object.assign(cargoPuzzle, {
   },
 
   getStatus() {
-    if (this.full) return { text: 'Not right yet. Check the clues marked ✗.', color: COLORS.red };
-    return { text: 'One crate on each pad. Pad 1 is on the left.', color: COLORS.quiet };
+    if (this.full) return { text: 'Check the clues marked ✗.', color: COLORS.red };
+    return { text: 'Pad 1 is on the left.', color: COLORS.quiet };
   },
-});
+};
+
+function paintCrate(texture, { name, color }) {
+  const ctx = texture.image.getContext('2d');
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+  ctx.lineWidth = 16;
+  ctx.strokeRect(8, 8, 240, 240);
+  ctx.fillStyle = '#16202e';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = font(48, 700);
+  ctx.fillText(name, 128, 130);
+  texture.needsUpdate = true;
+}
 
 // ---------------------------------------------------------------- power routing puzzle
+
+// The board is wrapped around the room. Distances run clockwise along the foot of the walls,
+// starting at the right-hand end of the wall ahead: right wall, back wall, left wall, wall ahead.
+const TRACKS = [
+  { length: ROOM.z * 2, from: [ROOM.x, -ROOM.z], along: [0, 1], inward: [-1, 0] },
+  { length: ROOM.x * 2, from: [ROOM.x, ROOM.z], along: [-1, 0], inward: [0, -1] },
+  { length: ROOM.z * 2, from: [-ROOM.x, ROOM.z], along: [0, -1], inward: [1, 0] },
+  { length: ROOM.x * 2, from: [-ROOM.x, -ROOM.z], along: [1, 0], inward: [0, 1] },
+];
+let trackStart = 0;
+for (const track of TRACKS) {
+  track.start = trackStart;
+  trackStart += track.length;
+}
+const [RIGHT_WALL, BACK_WALL, LEFT_WALL, WALL_AHEAD] = TRACKS.map(({ start }) => start);
+
+const POWER = {
+  reach: 2.6,                        // metres; you have to walk to a tile to turn it
+  doorCableHeight: 0.95,
+  doorAt: WALL_AHEAD + ROOM.x + DOOR.x - DOOR.width / 2 - 0.18,
+};
+
+// A box lying along a wall, from one distance to another. out is how far it stands off the wall.
+function createWallBox(color, from, to, y, height, out, depth) {
+  const track = TRACKS.find(({ start, length }) => (from + to) / 2 <= start + length) || TRACKS[3];
+  const middle = (from + to) / 2 - track.start;
+  const alongX = track.along[0] !== 0;
+  return createBox(
+    color,
+    track.from[0] + track.along[0] * middle + track.inward[0] * (out + depth / 2),
+    y,
+    track.from[1] + track.along[1] * middle + track.inward[1] * (out + depth / 2),
+    alongX ? to - from : depth, height, alongX ? depth : to - from,
+  );
+}
 
 const powerPuzzle = {
   title: 'Get power to the door',
   solvedTitle: 'Power restored',
-  hint: 'Click a tile to turn it · R puts the tiles back · N for a new puzzle · Esc for menu',
-  start: { x: -0.6, z: -0.9 },       // close enough to see the whole board
+  headsetHelp: ['Point and pull the trigger: turn a tile', 'Walk up to a tile to reach it'],
+  hint: 'Walk up to a tile and click to turn it · Q and E to look around · R puts the tiles back · N for a new puzzle · Esc for menu',
+  start: { x: 0, z: -0.5 },
   group: new THREE.Group(),
   objects: [],
+  pads: [],
   solids: [],
+  ownContainers: true,               // stacked in the middle, so you cannot see across the room
   puzzle: null,
   trace: null,                       // where the power gets to
   firstTurns: [],
   shown: [],                         // the turn each tile is drawn at, which catches up with its real one
   aimedKey: '',
   changed: false,
-};
 
-{
-  const { columns, rows, tile, x, y } = BOARD;
-  const { group } = powerPuzzle;
-  scene.add(group);
-  const width = columns * tile;
-  const height = rows * tile;
-  const wallZ = -ROOM.z;
-  const generator = createBox(0xb5782f, x - width / 2 - 0.56, 0.7, wallZ + 0.25, 0.6, 1.4, 0.5);
-  powerPuzzle.solids.push(generator);
-  group.add(drawBoxes([
-    generator,
-    createBox(0x2a3444, x, y, wallZ + 0.05, width + 0.08, height + 0.08, 0.1),
-  ], new THREE.MeshLambertMaterial()));
+  build({ columns, rows, tile }) {
+    const { group } = this;
+    this.columns = columns;
+    this.rows = rows;
+    const generator = createBox(0xb5782f, ROOM.x - 0.4, 0.7, -ROOM.z + 0.3, 0.7, 1.4, 0.5);
+    const containers = [
+      createBox(0x62b4bd, 0.1, 0.6, 0.8, 1.7, 1.2, 1.4),
+      createBox(0xe08a5c, 0, 1.65, 0.85, 1.2, 0.9, 1.1),
+      createBox(0x8c9fe0, -1.25, 0.45, 1, 0.9, 0.9, 0.9),
+    ];
+    this.solids = [generator, ...containers];
+    this.furniture = [
+      drawBoxes([generator], new THREE.MeshLambertMaterial()),
+      drawBoxes(containers, new THREE.MeshLambertMaterial({ map: containerTexture })),
+    ];
+    group.add(...this.furniture);
 
-  const label = addPanel(0.52, 0.16, 400);
-  label.mesh.position.set(generator.position.x, 1.2, wallZ + 0.505);
-  label.draw((ctx, w, h) => {
-    ctx.fillStyle = COLORS.amber;
-    ctx.font = font(34, 600);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('Generator', w / 2, h / 2);
-  });
-  group.add(label.mesh);
+    const label = addPanel(0.6, 0.18, 400);
+    label.mesh.position.set(generator.position.x, 1.2, -ROOM.z + 0.555);
+    label.draw((ctx, w, h) => {
+      ctx.fillStyle = COLORS.amber;
+      ctx.font = font(38, 600);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Generator', w / 2, h / 2);
+    });
+    group.add(label.mesh);
 
-  powerPuzzle.frontZ = wallZ + 0.11;
-  powerPuzzle.places = Array.from({ length: columns * rows }, (_, i) => new THREE.Vector3(
-    x + ((i % columns) - (columns - 1) / 2) * tile,
-    y - (Math.floor(i / columns) - (rows - 1) / 2) * tile,
-    powerPuzzle.frontZ,
-  ));
-  powerPuzzle.plates = drawBoxes(
-    powerPuzzle.places.map((place) => createBox(0xffffff, place.x, place.y, wallZ + 0.105, tile - 0.014, tile - 0.014, 0.01)),
-    new THREE.MeshLambertMaterial(),
-  );
-  group.add(powerPuzzle.plates);
+    // Tiles, listed row by row from the top.
+    const plates = [];
+    this.places = [];
+    for (const y of rows) {
+      for (const at of columns) {
+        const plate = createWallBox(0xffffff, at - tile / 2, at + tile / 2, y, tile, 0, 0.12);
+        const track = TRACKS.find(({ start, length }) => at < start + length);
+        const along = new THREE.Vector3(track.along[0], 0, track.along[1]);
+        const inward = new THREE.Vector3(track.inward[0], 0, track.inward[1]);
+        plates.push(plate);
+        this.places.push(new THREE.Matrix4().makeBasis(along, UP, inward)
+          .setPosition(plate.position.clone().addScaledVector(inward, 0.06)));
+      }
+    }
+    this.plates = drawBoxes(plates, new THREE.MeshLambertMaterial());
+    group.add(this.plates);
 
-  // One mesh for each kind of line, however many tiles there are.
-  const w = 0.034;
-  const h = tile / 2;
-  const outlines = {
-    straight: [[-h, -w], [h, -w], [h, w], [-h, w]],
-    corner: [[-w, h], [-w, -w], [h, -w], [h, w], [w, w], [w, h]],
-  };
-  powerPuzzle.lines = {};
-  for (const [kind, points] of Object.entries(outlines)) {
-    const shape = new THREE.Shape(points.map(([px, py]) => new THREE.Vector2(px, py)));
-    const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.02, bevelEnabled: false });
-    const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial(), columns * rows);
-    mesh.frustumCulled = false; // the tiles in it change with every puzzle
-    group.add(mesh);
-    powerPuzzle.lines[kind] = mesh;
-  }
+    // One mesh for each kind of line, however many tiles there are.
+    const w = tile * 0.12;
+    const h = tile / 2;
+    const outlines = {
+      straight: [[-h, -w], [h, -w], [h, w], [-h, w]],
+      corner: [[-w, h], [-w, -w], [h, -w], [h, w], [w, w], [w, h]],
+    };
+    this.lines = {};
+    for (const [kind, points] of Object.entries(outlines)) {
+      const shape = new THREE.Shape(points.map(([px, py]) => new THREE.Vector2(px, py)));
+      const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.02, bevelEnabled: false });
+      const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial(), plates.length);
+      mesh.frustumCulled = false; // the tiles in it change with every puzzle
+      group.add(mesh);
+      this.lines[kind] = mesh;
+    }
 
-  // Cables from the generator to the board, and from the board to the door.
-  const cable = (from, to) => {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(to - from, w * 2, 0.1), new THREE.MeshBasicMaterial());
-    mesh.position.set((from + to) / 2, y, wallZ + 0.07);
-    group.add(mesh);
-    return mesh;
-  };
-  powerPuzzle.cableIn = cable(generator.position.x + 0.3, x - width / 2);
-  powerPuzzle.cableOut = cable(x + width / 2, DOOR.x - DOOR.width / 2 - 0.18);
-}
+    // Cables between neighbouring tiles. Each piece remembers the tile edges it joins.
+    this.cables = [];
+    const add = (ends, box) => this.cables.push({ ends, box });
+    const across = (ends, from, to, y) => {
+      // Split at the corners of the room.
+      const stops = [from, ...TRACKS.map(({ start }) => start).filter((start) => start > from && start < to), to];
+      for (let i = 1; i < stops.length; i++) add(ends, createWallBox(0xffffff, stops[i - 1], stops[i], y, w * 2, 0.04, 0.05));
+    };
+    const upright = (ends, at, y1, y2) => add(ends, createWallBox(
+      0xffffff, at - w, at + w, (y1 + y2) / 2, Math.abs(y1 - y2) + w * 2, 0.04, 0.05,
+    ));
+    rows.forEach((y, row) => {
+      columns.forEach((at, column) => {
+        const index = row * columns.length + column;
+        if (column + 1 < columns.length) {
+          across([[index, RIGHT], [index + 1, LEFT]], at + h, columns[column + 1] - h, y);
+        }
+        if (row + 1 < rows.length) {
+          const from = y - h - w;
+          const to = rows[row + 1] + h + w;
+          if (from > to) upright([[index, 2], [index + columns.length, 0]], at, from, to);
+        }
+      });
+      // From the generator to the first tile, and from the last tile to the door.
+      const riser = RIGHT_WALL + 0.35;
+      across({ cableIn: row }, riser, columns[0] - h, y);
+      if (y > 1.2) upright({ cableIn: row }, riser, 1.2, y);
+      const last = columns[columns.length - 1] + h;
+      const drop = WALL_AHEAD + 0.5;
+      if (y > 1.2) {
+        across({ cableOut: row }, last, drop, y);
+        upright({ cableOut: row }, drop, POWER.doorCableHeight, y);
+        across({ cableOut: row }, drop, POWER.doorAt, POWER.doorCableHeight);
+      } else {
+        across({ cableOut: row }, last, POWER.doorAt, y);
+      }
+    });
+  },
 
-Object.assign(powerPuzzle, {
-  create(random) {
-    this.puzzle = createRoutePuzzle(BOARD.columns, BOARD.rows, random);
+  create(random, { columns, rows }) {
+    this.puzzle = createRoutePuzzle(columns.length, rows.length, random);
     this.firstTurns = this.puzzle.tiles.map(({ turns }) => turns);
     this.shown = [...this.firstTurns];
-    this.cableIn.position.y = this.places[this.puzzle.startRow * BOARD.columns].y;
-    this.cableOut.position.y = this.places[this.puzzle.endRow * BOARD.columns].y;
+    // Only one row is wired to the generator, and one to the door.
+    this.wired = this.cables.filter(({ ends }) => Array.isArray(ends)
+      || ends.cableIn === this.puzzle.startRow || ends.cableOut === this.puzzle.endRow);
+    if (this.wires) {
+      this.group.remove(this.wires);
+      this.wires.geometry.dispose();
+      this.wires.material.dispose();
+      this.wires.dispose();
+    }
+    this.wires = drawBoxes(this.wired.map(({ box }) => box), new THREE.MeshBasicMaterial());
+    this.group.add(this.wires);
   },
 
   reset() {
@@ -772,15 +901,12 @@ Object.assign(powerPuzzle, {
     drawScreen();
   },
 
-  // The tile that a ray points at.
+  // The tile that a ray points at, if it is close enough.
   findPress(ray) {
-    const distance = (this.frontZ - ray.origin.z) / ray.direction.z;
-    if (!(distance > 0 && distance < REACH) || ray.direction.z >= 0) return null;
-    const point = ray.at(distance, new THREE.Vector3());
-    const reach = BOARD.tile / 2;
-    const index = this.places.findIndex((place) => Math.abs(point.x - place.x) < reach && Math.abs(point.y - place.y) < reach);
-    if (index < 0) return null;
-    return { index, point, press: () => this.turnTile(index) };
+    raycaster.set(ray.origin.clone(), ray.direction.clone());
+    const hit = raycaster.intersectObjects([...roomMeshes, ...this.furniture, this.plates], false)[0];
+    if (!hit || hit.object !== this.plates || hit.distance > POWER.reach) return null;
+    return { index: hit.instanceId, point: hit.point, press: () => this.turnTile(hit.instanceId) };
   },
 
   turnTile(index) {
@@ -789,27 +915,34 @@ Object.assign(powerPuzzle, {
     this.check();
   },
 
-  // Redraws the tiles, but only while something about them is changing.
+  hasPower(ends) {
+    if (ends.cableIn !== undefined) return true;
+    if (ends.cableOut !== undefined) return this.trace.complete;
+    return ends.some(([index, edge]) => this.trace.reached.includes(index)
+      && tileEdges(this.puzzle.tiles[index]).includes(edge));
+  },
+
+  // Redraws the tiles and cables, but only while something about them is changing.
   update(holders, dt) {
     const aimed = holders.map(({ target }) => (target && target.press ? target.index : -1));
     const aimedKey = aimed.join();
     const { tiles } = this.puzzle;
     const moving = tiles.some(({ turns }, i) => turns !== this.shown[i]);
     if (!moving && !this.changed && aimedKey === this.aimedKey) return;
-    this.changed = false;
     this.aimedKey = aimedKey;
 
     const powered = new THREE.Color(game.solved ? COLORS.green : COLORS.amber);
-    const unpowered = new THREE.Color(0x7d8ca0);
+    const unpowered = new THREE.Color(0x9aa8ba);
+    const idleCable = new THREE.Color(0x36445a);
     const counts = { straight: 0, corner: 0 };
     tiles.forEach(({ kind, turns }, i) => {
       const gap = turns - this.shown[i];
       this.shown[i] = Math.abs(gap) < 0.02 ? turns : this.shown[i] + gap * (1 - Math.exp(-22 * dt));
       const mesh = this.lines[kind];
       const slot = counts[kind]++;
-      mesh.setMatrixAt(slot, tmpM.makeRotationZ(-this.shown[i] * Math.PI / 2).setPosition(this.places[i]));
+      mesh.setMatrixAt(slot, tmpM.makeRotationZ(-this.shown[i] * Math.PI / 2).premultiply(this.places[i]));
       mesh.setColorAt(slot, this.trace.reached.includes(i) ? powered : unpowered);
-      this.plates.setColorAt(i, new THREE.Color(aimed.includes(i) ? 0x6f86a6 : 0x35435a));
+      this.plates.setColorAt(i, new THREE.Color(aimed.includes(i) ? 0x7f9ac0 : 0x35435a));
     });
     for (const [kind, mesh] of Object.entries(this.lines)) {
       mesh.count = counts[kind];
@@ -817,17 +950,21 @@ Object.assign(powerPuzzle, {
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
     this.plates.instanceColor.needsUpdate = true;
-    this.cableIn.material.color.copy(powered);
-    this.cableOut.material.color.copy(game.solved ? powered : unpowered);
+    if (this.changed) {
+      this.wired.forEach(({ ends }, i) => this.wires.setColorAt(i, this.hasPower(ends) ? powered : idleCable));
+      this.wires.instanceColor.needsUpdate = true;
+    }
+    this.changed = false;
   },
 
   drawBody(ctx) {
     ctx.fillStyle = COLORS.text;
     ctx.font = font(40);
     [
+      'The cables run right around the room.',
       'Turn the tiles to join up one line,',
-      'from the generator on the left',
-      'to the cable that runs to the door.',
+      'from the generator beside the door',
+      'to the cable below this screen.',
     ].forEach((line, i) => ctx.fillText(line, 48, 156 + i * 58));
   },
 
@@ -835,14 +972,379 @@ Object.assign(powerPuzzle, {
     const count = this.trace.reached.length;
     return { text: `Power reaches ${count} ${count === 1 ? 'tile' : 'tiles'}.`, color: count ? COLORS.amber : COLORS.quiet };
   },
-});
+};
+
+// ---------------------------------------------------------------- crystal scanner puzzle
+
+const SCANNER = {
+  boxSize: 0.42,
+  padX: -2.9,                        // the loading pad, clear of the boxes in front of it
+  standHeight: 0.68,
+  range: 2.2,                        // metres
+  halfAngle: 0.26,                   // of the cone, in radians
+  sweepTime: 0.35,                   // seconds for the cone to open
+  holdTime: 1,                       // then the outline stays this long
+  fadeTime: 1,                       // and takes this long to fade
+};
+
+// Where the stands go, with room to walk around each one.
+const STANDS = {
+  3: [[-1.5, -1], [0, 0.3], [1.5, -1]],
+  4: [[-1.5, -1.5], [1.5, -1.5], [-1.5, 0.9], [1.5, 0.9]],
+  5: [[-1.5, -1.5], [1.5, -1.5], [0, -0.3], [-1.5, 0.9], [1.5, 0.9]],
+};
+
+// Outlines of the six-sided crystals from bottom to top: distance from the middle, then height.
+const SOLID_PROFILES = {
+  prism: [[0, -1], [1, -1], [1, 1], [0, 1]],
+  pyramid: [[0, -1], [1, -1], [0, 1]],
+  diamond: [[0, -1], [1, 0], [0, 1]],
+  pencil: [[0, -1], [1, -1], [1, 0.1], [0, 1]],
+  hourglass: [[0, -1], [1, -1], [0.3, 0], [1, 1], [0, 1]],
+  gem: [[0, -1], [1, 0.35], [0.5, 1], [0, 1]],
+};
+
+function createCrystalGeometry({ solid, cells, turns }) {
+  let geometry;
+  if (solid) {
+    const profile = SOLID_PROFILES[solid].map(([radius, height]) => new THREE.Vector2(radius * 0.155, height * 0.17));
+    geometry = new THREE.LatheGeometry(profile, 6).toNonIndexed();
+  } else {
+    const chunk = 0.105;
+    const middle = [0, 1, 2].map((axis) => Math.max(...cells.map((cell) => cell[axis])) / 2);
+    const points = cells.flatMap((cell) => {
+      const [x, y, z] = cell.map((value, axis) => (value - middle[axis]) * chunk);
+      return [...new THREE.BoxGeometry(chunk, chunk, chunk).toNonIndexed().translate(x, y, z).attributes.position.array];
+    });
+    geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  }
+  geometry.computeVertexNormals();
+  // The same order as turnPoint in puzzles.js.
+  return geometry.rotateX(turns[0] * Math.PI / 2).rotateY(turns[1] * Math.PI / 2).rotateZ(turns[2] * Math.PI / 2);
+}
+
+// Which directions run across and up the picture of an outline seen along x, y or z.
+const VIEW_AXES = [[2, 1], [0, 2], [0, 1]];
+const VIEW_PIXELS = 192;
+
+// Draws the three outlines of a crystal side by side.
+function paintOutlines(texture, geometry) {
+  const picture = texture.image;
+  const ctx = picture.getContext('2d');
+  ctx.clearRect(0, 0, picture.width, picture.height);
+  const single = document.createElement('canvas');
+  single.width = single.height = VIEW_PIXELS;
+  const pen = single.getContext('2d');
+  pen.lineJoin = 'round';
+  const points = geometry.attributes.position;
+  const toPixels = (value) => (value / SCANNER.boxSize + 0.5) * VIEW_PIXELS;
+  VIEW_AXES.forEach(([across, up], view) => {
+    pen.clearRect(0, 0, VIEW_PIXELS, VIEW_PIXELS);
+    pen.beginPath();
+    for (let i = 0; i < points.count; i += 3) {
+      const [a, b, c] = [i, i + 1, i + 2].map((at) => {
+        const point = [points.getX(at), points.getY(at), points.getZ(at)];
+        return [toPixels(point[across]), VIEW_PIXELS - toPixels(point[up])];
+      });
+      // Triangles must all run the same way round, or overlapping ones cancel out.
+      const clockwise = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0;
+      pen.moveTo(...a);
+      pen.lineTo(...(clockwise ? b : c));
+      pen.lineTo(...(clockwise ? c : b));
+      pen.closePath();
+    }
+    // A thick shape with the shape itself cut out of it leaves only the outline.
+    pen.fillStyle = pen.strokeStyle = '#fff';
+    pen.lineWidth = 11;
+    pen.fill();
+    pen.stroke();
+    pen.globalCompositeOperation = 'destination-out';
+    pen.lineWidth = 1.5;
+    pen.fill();
+    pen.stroke();
+    pen.globalCompositeOperation = 'source-over';
+    ctx.drawImage(single, view * VIEW_PIXELS, 0);
+  });
+  texture.needsUpdate = true;
+}
+
+const scannerPuzzle = {
+  title: 'Find the crystal',
+  solvedTitle: 'Crystal loaded',
+  hint: 'Click to scan · Q and E to walk around a box · F to pick up or put down a box · N for a new puzzle · Esc for menu',
+  headsetHelp: ['Right trigger: scan a box', 'Hold grip: pick up a box', 'Let go over the pad: load it'],
+  highlight: 0x0c1622,               // faint, so the outlines stay clear
+  start: { x: 0, z: 2.3 },
+  group: new THREE.Group(),
+  objects: [],
+  pads: [],
+  solids: [],
+  puzzle: null,
+  message: '',
+  rejectedFor: 0,                    // seconds left of the red flash
+  scanAge: Infinity,                 // seconds since the trigger was pulled
+  scanned: null,                     // the box being painted, if any
+  model: null,                       // the scanner in your hand
+
+  build({ boxes }) {
+    const { group } = this;
+    const size = SCANNER.boxSize;
+    const places = STANDS[boxes];
+    this.solids = [
+      ...places.map(([x, z]) => createBox(0x55657c, x, SCANNER.standHeight / 2, z, 0.46, SCANNER.standHeight, 0.46)),
+      createBox(0x3b4759, SCANNER.padX, 0.3, RACK.z, 0.8, 0.6, RACK.depth),
+    ];
+    this.furniture = drawBoxes(this.solids, new THREE.MeshLambertMaterial());
+    group.add(this.furniture);
+
+    const label = addPanel(0.7, 0.2, 400);
+    label.mesh.position.set(SCANNER.padX, 0.42, RACK.z + RACK.depth / 2 + 0.005);
+    label.draw((ctx, w, h) => {
+      ctx.fillStyle = COLORS.text;
+      ctx.font = font(44, 600);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Loading pad', w / 2, h / 2);
+    });
+    group.add(label.mesh);
+    this.pads = [createPad(group, 0, SCANNER.padX, 0.6, RACK.z, 0.8, RACK.depth, size)];
+
+    const geometry = new THREE.BoxGeometry(size, size, size);
+    this.objects = places.map(([x, z], i) => {
+      const name = 'ABCDE'[i];
+      const texture = createTexture(256, 256, (ctx, w, h) => {
+        ctx.fillStyle = '#26364d';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = '#4d6585';
+        ctx.lineWidth = 14;
+        ctx.strokeRect(7, 7, w - 14, h - 14);
+        ctx.fillStyle = COLORS.amber;
+        ctx.font = font(44, 700);
+        ctx.fillText(name, 22, 56);
+      });
+      const box = createObject(group, new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ map: texture })), size);
+      box.home.set(x, SCANNER.standHeight + size / 2, z);
+      const outlines = new THREE.CanvasTexture(document.createElement('canvas'));
+      outlines.image.width = VIEW_PIXELS * 3;
+      outlines.image.height = VIEW_PIXELS;
+      return Object.assign(box, { name, outlines });
+    });
+
+    // The wanted crystal, turning in front of the screen.
+    this.sample = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ color: 0x7fe3ff, side: THREE.DoubleSide }));
+    this.sample.position.set(RACK.x + 1.12, 2.45, -ROOM.z + 0.5);
+    this.sample.scale.setScalar(1.7);
+    group.add(this.sample);
+
+    // What the scanner paints: one flat square, laid over the side of the box that was scanned.
+    // It has no lights and is only drawn during a scan, so it is cheap.
+    this.paint = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.ShaderMaterial({
+      uniforms: {
+        outlines: { value: null },
+        view: { value: 0 },
+        origin: { value: new THREE.Vector3() },
+        direction: { value: new THREE.Vector3() },
+        sweep: { value: 0 },
+        strength: { value: 0 },
+      },
+      vertexShader: `
+        varying vec2 vPicture;
+        varying vec3 vPlace;
+        void main() {
+          vPicture = uv;
+          vPlace = (modelMatrix * vec4(position, 1.0)).xyz;
+          gl_Position = projectionMatrix * viewMatrix * vec4(vPlace, 1.0);
+        }`,
+      fragmentShader: `
+        uniform sampler2D outlines;
+        uniform float view;
+        uniform vec3 origin;
+        uniform vec3 direction;
+        uniform float sweep;
+        uniform float strength;
+        varying vec2 vPicture;
+        varying vec3 vPlace;
+        void main() {
+          // 0 in the middle of the cone, 1 at its edge.
+          float ring = acos(clamp(dot(normalize(vPlace - origin), direction), -1.0, 1.0)) / ${SCANNER.halfAngle.toFixed(3)};
+          if (ring > min(sweep, 1.0)) discard;
+          float outline = texture2D(outlines, vec2((vPicture.x + view) / 3.0, vPicture.y)).a;
+          float rings = 0.07 + 0.12 * step(0.86, fract(ring * 5.0));
+          float edge = 0.7 * smoothstep(sweep - 0.1, sweep, ring);
+          gl_FragColor = vec4(0.45, 1.0, 0.85, max(outline, max(rings, edge)) * strength);
+        }`,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    this.paint.matrixAutoUpdate = false;
+    this.paint.frustumCulled = false;
+    this.paint.visible = false;
+    this.paintPlace = new THREE.Matrix4();
+    group.add(this.paint);
+
+    // Thin lines from the scanner to the edge of the cone.
+    const beam = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(16 * 6), 3));
+    this.beam = new THREE.LineSegments(beam, new THREE.LineBasicMaterial({ color: 0x73ffd9, transparent: true, opacity: 0.5 }));
+    this.beam.frustumCulled = false;
+    this.beam.visible = false;
+    group.add(this.beam);
+
+    if (!this.model) {
+      this.model = drawBoxes([
+        createBox(0xd7dee8, 0, 0, 0.02, 0.06, 0.07, 0.2),
+        createBox(0x2c3950, 0, -0.08, 0.07, 0.04, 0.11, 0.05),
+        createBox(0x73ffd9, 0, 0, -0.09, 0.045, 0.05, 0.03),
+        createBox(0xffb454, 0, 0.04, 0.05, 0.03, 0.02, 0.07),
+      ], new THREE.MeshLambertMaterial());
+    }
+  },
+
+  create(random, settings) {
+    this.puzzle = createScannerPuzzle(settings, random);
+    this.puzzle.crystals.forEach((crystal, i) => {
+      const geometry = createCrystalGeometry(crystal);
+      paintOutlines(this.objects[i].outlines, geometry);
+      if (i !== this.puzzle.answer) return;
+      this.sample.geometry.dispose();
+      this.sample.geometry = createCrystalGeometry({ ...crystal, turns: [0, 0, 0] });
+    });
+  },
+
+  reset() {
+    putEverythingBack(this.objects);
+    this.message = '';
+    this.rejectedFor = 0;
+    this.scanAge = Infinity;
+    drawScreen();
+  },
+
+  // Runs when a box is put on the loading pad.
+  check() {
+    const box = this.pads[0].object;
+    if (!box || game.solved) return;
+    if (this.objects.indexOf(box) === this.puzzle.answer) {
+      solveGame();
+    } else {
+      clearPad(box);
+      sendHome(box);
+      this.message = `Not box ${box.name}. It is back on its stand.`;
+      this.rejectedFor = 1.2;
+      playTones([180, 140], 0.3, 'sawtooth');
+    }
+    drawScreen();
+  },
+
+  // One pull of the trigger, from the laptop view or a VR hand.
+  scan(space) {
+    if (game.solved) return;
+    space.updateWorldMatrix(true, false);
+    const origin = new THREE.Vector3().setFromMatrixPosition(space.matrixWorld);
+    const direction = new THREE.Vector3(0, 0, -1).transformDirection(space.matrixWorld);
+    raycaster.set(origin, direction);
+    const hit = raycaster.intersectObjects([...roomMeshes, this.furniture, ...this.objects.map(({ mesh }) => mesh)], false)[0];
+    const box = hit && this.objects.find(({ mesh }) => mesh === hit.object);
+    const inRange = hit && hit.distance <= SCANNER.range;
+    this.scanAge = 0;
+    this.scanned = box && inRange && !box.holder ? box : null;
+    playTones([880, 1320], 0.14);
+
+    const message = box && !inRange ? 'Too far away to scan. Walk closer.' : '';
+    if (message !== this.message) {
+      this.message = message;
+      drawScreen();
+    }
+
+    if (this.scanned) {
+      // Lay the paint over the side that was hit. Only that side shows an outline.
+      const normal = hit.face.normal.toArray().map(Math.round);
+      const view = normal.findIndex((value) => value !== 0);
+      const axes = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+      const [across, up] = VIEW_AXES[view];
+      this.paintPlace.makeBasis(axes[across], axes[up], axes[view])
+        .setPosition(hit.face.normal.clone().multiplyScalar(SCANNER.boxSize / 2 + 0.003));
+      const { uniforms } = this.paint.material;
+      uniforms.outlines.value = box.outlines;
+      uniforms.view.value = view;
+      uniforms.origin.value.copy(origin);
+      uniforms.direction.value.copy(direction);
+    }
+
+    // The beam starts at the scanner's nose and ends where the cone lands.
+    this.model.updateWorldMatrix(true, false);
+    const nose = new THREE.Vector3(0, 0, -0.11).applyMatrix4(this.model.matrixWorld);
+    const length = hit ? Math.min(hit.distance, SCANNER.range) : SCANNER.range;
+    const radius = Math.tan(SCANNER.halfAngle) * length;
+    const rimPoint = (i) => new THREE.Vector3(Math.cos(i * Math.PI / 4) * radius, Math.sin(i * Math.PI / 4) * radius, -length)
+      .applyMatrix4(space.matrixWorld);
+    const lines = this.beam.geometry.attributes.position;
+    for (let i = 0; i < 8; i++) {
+      lines.setXYZ(i * 4, ...nose.toArray());
+      lines.setXYZ(i * 4 + 1, ...rimPoint(i).toArray());
+      lines.setXYZ(i * 4 + 2, ...rimPoint(i).toArray());
+      lines.setXYZ(i * 4 + 3, ...rimPoint(i + 1).toArray());
+    }
+    lines.needsUpdate = true;
+  },
+
+  // Puts the scanner in the right hand in VR, or at the side of the view on a laptop.
+  holdModel() {
+    const hand = renderer.xr.isPresenting ? hands.find(isScannerHand) : null;
+    const parent = hand ? hand.space : camera;
+    if (this.model.parent === parent) return;
+    parent.add(this.model);
+    if (hand) this.model.position.set(0, 0, 0);
+    else this.model.position.set(0.3, -0.24, -0.7);
+  },
+
+  update(holders, dt) {
+    this.holdModel();
+    this.sample.rotation.set(0.45, this.sample.rotation.y + dt * 0.6, 0);
+
+    this.rejectedFor = Math.max(0, this.rejectedFor - dt);
+    let color = 0x223044;
+    if (holders.some((holder) => holder.held && findPad(holder))) color = 0xffffff;
+    if (this.rejectedFor) color = 0xff5a4d;
+    if (game.solved) color = 0x4dff88;
+    this.pads[0].plate.material.color.setHex(color);
+
+    this.scanAge += dt;
+    const { sweepTime, holdTime, fadeTime } = SCANNER;
+    const strength = THREE.MathUtils.clamp((sweepTime + holdTime + fadeTime - this.scanAge) / fadeTime, 0, 1);
+    this.beam.visible = this.scanAge < sweepTime + 0.15;
+    if (this.scanned && this.scanned.holder) this.scanned = null;
+    this.paint.visible = Boolean(this.scanned) && strength > 0;
+    if (!this.paint.visible) return;
+    const { uniforms } = this.paint.material;
+    uniforms.sweep.value = (this.scanAge / sweepTime) * 1.1;
+    uniforms.strength.value = strength;
+    this.scanned.mesh.updateMatrixWorld();
+    this.paint.matrix.multiplyMatrices(this.scanned.mesh.matrixWorld, this.paintPlace);
+  },
+
+  drawBody(ctx) {
+    ctx.fillStyle = COLORS.text;
+    ctx.font = font(38);
+    [
+      'One box holds this crystal.',
+      'Scan the boxes from more than',
+      'one side to see their outlines.',
+      'Put the right box on the',
+      'loading pad by the wall.',
+    ].forEach((line, i) => ctx.fillText(line, 48, 150 + i * 54));
+  },
+
+  getStatus() {
+    if (this.message) return { text: this.message, color: COLORS.red };
+    return { text: 'Outlines fade after a moment.', color: COLORS.quiet };
+  },
+};
 
 // ---------------------------------------------------------------- the game
 
 // Each playthrough picks one of these. To add a puzzle, give it the same parts and list it here.
-const puzzleTypes = { cargo: cargoPuzzle, power: powerPuzzle };
+const puzzleTypes = { cargo: cargoPuzzle, power: powerPuzzle, scanner: scannerPuzzle };
+for (const type of Object.values(puzzleTypes)) scene.add(type.group);
 
-const game = { type: null, number: 0, solved: false };
+const game = { type: null, level: 'medium', number: 0, solved: false };
 
 function newGame(number = 1000 + Math.floor(Math.random() * 9000), typeName = '') {
   const random = createRandom(number);
@@ -851,20 +1353,44 @@ function newGame(number = 1000 + Math.floor(Math.random() * 9000), typeName = ''
 
   if (game.type) {
     for (const object of objects) letGoOf(object);
-    for (const solid of game.type.solids) solids.splice(solids.indexOf(solid), 1);
+    for (const solid of [...game.type.solids, ...(game.type.ownContainers ? [] : containers)]) solids.splice(solids.indexOf(solid), 1);
   }
-  game.type = puzzleTypes[names.includes(typeName) ? typeName : picked];
+  const typeKey = names.includes(typeName) ? typeName : picked;
+  const type = puzzleTypes[typeKey];
+  const settings = LEVELS[game.level][typeKey];
+  game.type = type;
   game.number = number;
   game.solved = false;
-  for (const type of Object.values(puzzleTypes)) type.group.visible = type === game.type;
-  objects.splice(0, objects.length, ...game.type.objects);
-  solids.push(...game.type.solids);
-  hint.textContent = game.type.hint;
+  if (type.builtFor !== game.level) {
+    emptyGroup(type.group);
+    type.build(settings);
+    type.builtFor = game.level;
+  }
+  for (const other of Object.values(puzzleTypes)) other.group.visible = other === type;
+  if (scannerPuzzle.model) scannerPuzzle.model.visible = type === scannerPuzzle;
+  objects.splice(0, objects.length, ...type.objects);
+  solids.push(...type.solids, ...(type.ownContainers ? [] : containers));
+  containerMesh.visible = !type.ownContainers;
+  hint.textContent = type.hint;
+  drawHelpSign(type.headsetHelp);
 
   setDoorOpen(false);
-  game.type.create(random);
-  game.type.reset();
+  type.create(random, settings);
+  type.reset();
   moveToStart();
+}
+
+function setLevel(level) {
+  if (!LEVELS[level]) return;
+  game.level = level;
+  for (const input of levelInputs) input.checked = input.value === level;
+}
+
+for (const input of levelInputs) {
+  input.addEventListener('change', () => {
+    setLevel(input.value);
+    newGame();
+  });
 }
 
 function resetPuzzle() {
@@ -893,7 +1419,7 @@ function drawScreen() {
     ctx.textAlign = 'right';
     ctx.fillStyle = COLORS.quiet;
     ctx.font = font(26);
-    ctx.fillText(`Shipment ${game.number}`, w - 40, h - 44);
+    ctx.fillText(`${LEVELS[game.level].name} · Shipment ${game.number}`, w - 40, h - 44);
     ctx.textAlign = 'left';
   });
 }
@@ -1139,7 +1665,7 @@ function createHolder(space, restPosition, nearReach) {
 
 const raycaster = new THREE.Raycaster();
 raycaster.far = REACH;
-const roomMeshes = [boxMesh, containerMesh, ...walls, door.mesh];
+const roomMeshes = [boxMesh, ...walls, door.mesh];
 
 // What a hand would act on now: an object to pick up, or something to press.
 function findTarget(holder) {
@@ -1169,7 +1695,7 @@ function findPad(holder) {
   raycaster.set(camera.getWorldPosition(new THREE.Vector3()), camera.getWorldDirection(new THREE.Vector3()));
   let nearest = null;
   let nearestDistance = REACH;
-  for (const pad of pads) {
+  for (const pad of game.type.pads) {
     const hit = raycaster.ray.intersectBox(pad.area, tmpV);
     const distance = hit ? hit.distanceTo(raycaster.ray.origin) : Infinity;
     if (distance < nearestDistance) {
@@ -1200,7 +1726,7 @@ function grab(holder) {
   tmpM.decompose(holder.offsetPosition, holder.offsetRotation, new THREE.Vector3());
   if (object.pad) {
     clearPad(object);
-    cargoPuzzle.check();
+    game.type.check();
   }
   return true;
 }
@@ -1240,7 +1766,7 @@ function updateHolder(holder, dt, time) {
 function updateHighlights(holders) {
   for (const object of objects) {
     const active = holders.some((holder) => holder.target && holder.target.object === object);
-    object.mesh.material.emissive.setHex(active ? 0x555555 : 0x000000);
+    object.mesh.material.emissive.setHex(active ? game.type.highlight : 0x000000);
   }
 }
 
@@ -1288,6 +1814,61 @@ function toggleGrab() {
   }
   release(laptopHolder, new THREE.Vector3());
   if (pad) placeOnPad(object, pad);
+}
+
+// The main button: a click, or a tap on a touchpad.
+function useMainButton() {
+  if (game.type.scan && !laptopHolder.held) game.type.scan(camera);
+  else toggleGrab();
+}
+
+// The second button: a right-click, a two-finger tap or F.
+function useSecondButton() {
+  if (game.type.scan) toggleGrab();
+  else throwHeld();
+}
+
+// Q and E turn the view. In the scanner puzzle they walk around the nearest box you are facing
+// and keep it in view, so scanning needs no looking around while keys are held.
+let circled = null;
+
+function circleBox(side, dt) {
+  if (!side) {
+    circled = null;
+    return;
+  }
+  const facing = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+  const offsetFrom = (object) => new THREE.Vector3().subVectors(rig.position, object.position).setY(0);
+  if (game.type.scan && (!circled || circled.holder)) {
+    circled = objects
+      .filter((object) => !object.holder && offsetFrom(object).length() < 3.5)
+      .map((object) => ({ object, facing: -offsetFrom(object).normalize().dot(facing), distance: offsetFrom(object).length() }))
+      .filter((item) => item.facing > 0.7)
+      .sort((a, b) => a.distance / a.facing ** 4 - b.distance / b.facing ** 4)
+      .map((item) => item.object)[0] || null;
+  }
+  if (!circled) {
+    rig.rotation.y -= side * 1.6 * dt;
+    return;
+  }
+  const offset = offsetFrom(circled);
+  const ease = 1 - Math.exp(-5 * dt);
+  const distance = THREE.MathUtils.lerp(offset.length(), THREE.MathUtils.clamp(offset.length(), 1, 1.15), ease);
+  const step = side * 1.4 * dt;
+  const angle = Math.atan2(offset.x, offset.z) + step;
+  const x = circled.position.x + Math.sin(angle) * distance;
+  const z = circled.position.z + Math.cos(angle) * distance;
+  if (!isBlocked(x, z)) {
+    rig.position.x = x;
+    rig.position.z = z;
+    rig.rotation.y += step;
+  }
+  // Turn the short way to face the middle of its nearest side.
+  const turn = Math.atan2(Math.sin(angle - rig.rotation.y), Math.cos(angle - rig.rotation.y));
+  rig.rotation.y += turn * ease;
+  const down = Math.atan2(circled.position.y - EYE_HEIGHT, distance - circled.size / 2);
+  pitch = THREE.MathUtils.lerp(pitch, down, ease);
+  camera.rotation.x = pitch;
 }
 
 function throwHeld() {
@@ -1345,15 +1926,15 @@ document.addEventListener('mousemove', (event) => {
 
 canvas.addEventListener('mousedown', (event) => {
   if (!playing) return;
-  if (event.button === 2) throwHeld();
+  if (event.button === 2) useSecondButton();
   if (event.button !== 0) return;
   if (dragToLook) drag = { moved: 0 };
-  else toggleGrab();
+  else useMainButton();
 });
 
 document.addEventListener('mouseup', (event) => {
   if (event.button !== 0 || !drag) return;
-  if (drag.moved < 6) toggleGrab();
+  if (drag.moved < 6) useMainButton();
   drag = null;
 });
 
@@ -1366,7 +1947,7 @@ document.addEventListener('keydown', (event) => {
   if (event.repeat) return;
   if (event.code === 'KeyR') resetPuzzle();
   if (event.code === 'KeyN') newGame();
-  if (event.code === 'KeyF') throwHeld();
+  if (event.code === 'KeyF') useSecondButton();
   if (event.code === 'Escape' && dragToLook) showMenu();
 });
 document.addEventListener('keyup', (event) => keys.delete(event.code));
@@ -1377,6 +1958,7 @@ function updateLaptop(dt) {
   const pressed = (...codes) => (codes.some((code) => keys.has(code)) ? 1 : 0);
   const right = pressed('KeyD', 'ArrowRight') - pressed('KeyA', 'ArrowLeft');
   const forward = pressed('KeyW', 'ArrowUp') - pressed('KeyS', 'ArrowDown');
+  circleBox(pressed('KeyE') - pressed('KeyQ'), dt);
   const length = Math.hypot(right, forward);
   if (!length) return;
   const speed = pressed('ShiftLeft', 'ShiftRight') ? RUN_SPEED : WALK_SPEED;
@@ -1384,6 +1966,8 @@ function updateLaptop(dt) {
 }
 
 // ---------------------------------------------------------------- headset controls
+
+const isScannerHand = (hand) => Boolean(hand.source) && hand.source.handedness !== 'left';
 
 const hands = [0, 1].map((index) => {
   const space = renderer.xr.getController(index);
@@ -1400,10 +1984,15 @@ const hands = [0, 1].map((index) => {
   space.add(body, tip, line);
 
   const hand = createHolder(space, new THREE.Vector3(0, 0, -0.2), 0.1);
-  Object.assign(hand, { line, source: null, turned: false, resetPressed: false, newGameHeld: 0, buttons: new Set() });
+  Object.assign(hand, { body, line, source: null, turned: false, resetPressed: false, newGameHeld: 0, buttons: new Set() });
 
   // The object stays held while either the grip or the trigger is down.
   const press = (button) => {
+    if (button === 'trigger' && game.type.scan && isScannerHand(hand)) {
+      game.type.scan(space);
+      vibrate(hand);
+      return;
+    }
     hand.buttons.add(button);
     if (grab(hand)) vibrate(hand);
   };
@@ -1532,6 +2121,7 @@ function frame(milliseconds) {
   for (let i = 0; i < steps; i++) stepPhysics(dt / steps);
 
   for (const hand of hands) {
+    hand.body.visible = !(game.type.scan && isScannerHand(hand));
     hand.line.visible = !hand.held;
     hand.line.scale.z = hand.target
       ? Math.max(0.1, hand.space.getWorldPosition(tmpV).distanceTo(hand.target.point))
@@ -1544,8 +2134,10 @@ function frame(milliseconds) {
   renderer.render(scene, camera);
 }
 
-// Add ?shipment=1234 to the address to replay a particular puzzle, or ?puzzle=power to pick its type.
+// Add ?shipment=1234 to the address to replay a particular puzzle. ?puzzle=scanner picks its
+// type and ?difficulty=hard its difficulty.
 const options = new URLSearchParams(window.location.search);
 const requested = Number(options.get('shipment'));
+setLevel(options.get('difficulty') || game.level);
 newGame(Number.isInteger(requested) && requested > 0 ? requested : undefined, options.get('puzzle') || '');
 renderer.setAnimationLoop(frame);
