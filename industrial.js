@@ -1,9 +1,9 @@
 'use strict';
-/* global THREE, renderer, scene, createRandom, RING_CENTER, CRYSTAL, BAKED_LIGHT */
+/* global THREE, renderer, scene, createRandom, RING_CENTER, CRYSTAL, BAKED_LIGHT, BAKED_BAY, DOOR, SPACE_WINDOW, ROOM */
 
-// The worn metal look of the engine room: its textures, its material and its bevelled shapes.
-// The headset does little work for it. The light and shadows come ready-made from baked-light.js,
-// which tools/bake-light.js makes, and the textures are painted once, by the graphics chip, at the start.
+// The worn metal look of the station: its textures, its material and its bevelled shapes.
+// The headset does little work for it. The light and shadows come ready-made from baked-light.js
+// and baked-bay.js, which tools/bake-light.js makes, and the textures are painted once, by the graphics chip, at the start.
 
 const BAKED_RANGE = 2;               // the light that the brightest value in baked-light.js stands for
 const ATLAS = 1024;                  // pixels along each side of the picture with the light on the walls and floor
@@ -179,21 +179,23 @@ function getSurface(name) {
 
 // ---------------------------------------------------------------- the material
 
-// What all of the room's materials share. The baked light has four channels: the lamps, the crystal,
-// the strips along the wall, and how much is left of it all once the pistons console stands there.
-const industrial = {
+// What all of a room's materials share. Its baked light has four channels. In the engine room they
+// are the lamps, the crystal, the strips along the wall, and how much is left of it all once the
+// pistons console stands there. In the cargo bay the first three are its lamps with the things of
+// each puzzle in the way, and the fourth is what comes in through the window.
+const createLook = (stored, uniforms) => ({
+  stored,                            // from baked-light.js or baked-bay.js
   uniforms: {
     room: { value: new THREE.Vector3() },
     baked: { value: null },
     around: { value: null },         // a picture of the room in all directions, for the reflections
-    lampColor: { value: new THREE.Color(1, 0.87, 0.7).multiplyScalar(1.2) },
-    crystalColor: { value: new THREE.Color(0.5, 0.2, 1) },
-    stripColor: { value: new THREE.Color(0.5, 0.2, 1) },
-    risen: { value: 0 },
+    source: { value: new THREE.Vector3() }, // where the second kind of light comes from
+    ...uniforms,
   },
 
-  setUp() {
-    this.uniforms.room.value.set(RING_CENTER.x, 0, RING_CENTER.z);
+  setUp(room, source) {
+    this.uniforms.room.value.copy(room);
+    this.uniforms.source.value.copy(source);
     // An even light until the picture has been unpacked, a moment later.
     const flat = new THREE.DataTexture(new Uint8Array([100, 100, 40, 255]), 1, 1);
     flat.needsUpdate = true;
@@ -210,7 +212,7 @@ const industrial = {
   // The picture holds the four channels one above the other in greys, which packs smaller.
   async loadLight() {
     const picture = new Image();
-    picture.src = BAKED_LIGHT.atlas;
+    picture.src = this.stored.atlas;
     await picture.decode();
     const canvas = document.createElement('canvas');
     canvas.width = ATLAS;
@@ -243,16 +245,40 @@ const industrial = {
     hidden.forEach((object, i) => { object.visible = seen[i]; });
     this.uniforms.around.value = target.texture;
   },
-};
+});
+
+const industrial = createLook(BAKED_LIGHT, {
+  lampColor: { value: new THREE.Color(1, 0.87, 0.7).multiplyScalar(1.2) },
+  glowColor: { value: new THREE.Color(0.5, 0.2, 1) }, // the crystal
+  stripColor: { value: new THREE.Color(0.5, 0.2, 1) },
+  risen: { value: 0 },
+});
+const bayLook = createLook(BAKED_BAY, {
+  lampColor: { value: new THREE.Color(0.84, 0.95, 1).multiplyScalar(1.25) },
+  glowColor: { value: new THREE.Color(0.25, 0.68, 1) }, // the planet outside the window
+  stripColor: { value: new THREE.Color(0, 0, 0) },
+  variant: { value: new THREE.Vector3(1, 0, 0) }, // which puzzle's shadows to show
+});
 
 // Worn metal. light says where its light comes from: the 'atlas' for walls and floors, each corner's
 // own 'baked' value for parts that stand still, or a 'guess' from its place for parts that move.
-function createStationMaterial(surface, light, color = 0xffffff) {
+// With a picture, that is painted on the metal instead of a plain colour.
+function createStationMaterial(surface, light, color = 0xffffff, { look = industrial, picture = null } = {}) {
   const { map, bumps } = getSurface(surface);
   const tint = new THREE.Color(color);
+  const emissive = new THREE.Color(0);
   const made = new THREE.ShaderMaterial({
-    uniforms: { ...industrial.uniforms, map: { value: map }, bumps: { value: bumps }, tint: { value: tint } },
-    defines: { [`LIGHT_${light.toUpperCase()}`]: 1, CRYSTAL_Y: CRYSTAL.y.toFixed(2), RANGE: BAKED_RANGE.toFixed(1) },
+    uniforms: {
+      ...look.uniforms, map: { value: map }, bumps: { value: bumps }, tint: { value: tint }, emissive: { value: emissive }, picture: { value: picture },
+    },
+    defines: {
+      [`LIGHT_${light.toUpperCase()}`]: 1,
+      RANGE: BAKED_RANGE.toFixed(1),
+      CRYSTAL_Y: CRYSTAL.y.toFixed(2),
+      ...(look === bayLook && { BAY: 1, ROOM_SIZE: `vec3(${ROOM.x.toFixed(2)}, ${ROOM.height.toFixed(2)}, ${ROOM.z.toFixed(2)})` }),
+      ...(look === bayLook && surface === 'metal' && { PAINTED: 1 }),
+      ...(picture && { PICTURE: 1 }),
+    },
     vertexColors: true,
     vertexShader: `
       attribute vec4 along;          // the direction in which the texture runs, and whether it is mirrored
@@ -260,9 +286,15 @@ function createStationMaterial(surface, light, color = 0xffffff) {
         attribute vec2 spot;         // its place in the picture with the light
         varying vec2 vSpot;
       #else
-        attribute vec3 light;
+        attribute vec4 light;
         varying vec3 vLight;
       #endif
+      #ifdef PICTURE
+        attribute vec2 face;
+        varying vec2 vFace;
+      #endif
+      uniform vec3 variant;
+      uniform vec3 source;
       uniform vec3 room;
       uniform vec3 tint;
       varying vec2 vUv;
@@ -293,16 +325,29 @@ function createStationMaterial(surface, light, color = 0xffffff) {
         vPlace = place.xyz - room;
         vSeen = place.xyz - cameraPosition;
         vUv = uv;
+        #ifdef PICTURE
+          vFace = face;
+        #endif
         #ifdef LIGHT_ATLAS
           vSpot = spot;
         #endif
         #ifdef LIGHT_BAKED
-          vLight = light * light * RANGE;
+          vec4 stored = light * light * RANGE;
+          #ifdef BAY
+            vLight = vec3(dot(stored.rgb, variant), stored.a, 0.0);
+          #else
+            vLight = stored.rgb;
+          #endif
         #endif
         #ifdef LIGHT_GUESS
-          vec3 toCrystal = vec3(0.0, CRYSTAL_Y, 0.0) - vPlace;
-          float near = dot(toCrystal, toCrystal);
-          vLight = vec3(0.3 + 0.16 * vNormal.y, 11.0 * (0.06 + 0.88 * max(0.0, dot(vNormal, toCrystal) / sqrt(near))) / (near + 0.6), 0.02);
+          vec3 toSource = source - vPlace;
+          float near = dot(toSource, toSource);
+          float facing = dot(vNormal, toSource) / sqrt(near);
+          #ifdef BAY
+            vLight = vec3((0.3 + 0.24 * vNormal.y) * (0.6 + 0.4 * smoothstep(0.0, 0.8, vPlace.y)), 0.9 * max(0.0, facing) / (near + 1.0), 0.0);
+          #else
+          vLight = vec3(0.3 + 0.16 * vNormal.y, 11.0 * (0.06 + 0.88 * max(0.0, facing)) / (near + 0.6), 0.02);
+          #endif
         #endif
         gl_Position = projectionMatrix * viewMatrix * place;
       }`,
@@ -311,8 +356,15 @@ function createStationMaterial(surface, light, color = 0xffffff) {
       uniform sampler2D bumps;
       uniform samplerCube around;
       uniform vec3 lampColor;
-      uniform vec3 crystalColor;
+      uniform vec3 glowColor;
       uniform vec3 stripColor;
+      uniform vec3 emissive;
+      uniform vec3 source;
+      uniform vec3 variant;
+      #ifdef PICTURE
+        uniform sampler2D picture;
+        varying vec2 vFace;
+      #endif
       #ifdef LIGHT_ATLAS
         uniform sampler2D baked;
         uniform float risen;
@@ -331,38 +383,60 @@ function createStationMaterial(surface, light, color = 0xffffff) {
         vec4 paint = texture2D(map, vUv);
         vec3 color = paint.rgb * paint.rgb * vColor;
         float shine = paint.a;
+        #ifdef PAINTED
+          // Rust is brown on any colour of paint. (The other surfaces are hardly tinted.)
+          float rust = smoothstep(0.05, 0.2, (paint.r - paint.b) / (paint.r + 0.05));
+          color = mix(color, paint.rgb * paint.rgb * vec3(0.24, 0.2, 0.18), rust * 0.85);
+        #endif
+        #ifdef PICTURE
+          // The picture, with some of the metal's wear.
+          color = texture2D(picture, vFace).rgb * vColor * mix(vec3(1.0), min(vec3(1.25), paint.rgb * paint.rgb * 1.7), 0.55);
+        #endif
         vec3 bump = texture2D(bumps, vUv).xyz * 2.0 - 1.0;
         vec3 flat_ = normalize(vNormal);
         vec3 facing = normalize(vAlong * bump.x + vAcross * bump.y + vNormal * bump.z);
         #ifdef LIGHT_ATLAS
           vec4 stored = texture2D(baked, vSpot);
           stored *= stored;
-          vec3 light = stored.rgb * RANGE * mix(1.0, stored.a, risen);
+          #ifdef BAY
+            vec3 light = vec3(dot(stored.rgb, variant), stored.a, 0.0) * RANGE;
+          #else
+            vec3 light = stored.rgb * RANGE * mix(1.0, stored.a, risen);
+          #endif
         #else
           vec3 light = vLight;
         #endif
 
         // The baked light knows nothing of the bumps, so tilt it by how they lean towards its source.
-        vec3 toCrystal = normalize(vec3(0.0, CRYSTAL_Y, 0.0) - vPlace);
-        float straight = dot(flat_, toCrystal);
-        light.g *= clamp(1.0 + 1.6 * (dot(facing, toCrystal) - straight), 0.2, 2.2);
+        vec3 toSource = normalize(source - vPlace);
+        float straight = dot(flat_, toSource);
+        light.g *= clamp(1.0 + 1.6 * (dot(facing, toSource) - straight), 0.2, 2.2);
         vec3 toLamps = normalize(vec3(-vPlace.x * 0.12, 1.0, -vPlace.z * 0.12));
         light.r *= clamp(1.0 + 1.2 * (dot(facing, toLamps) - dot(flat_, toLamps)), 0.3, 2.0);
-        vec3 lit = lampColor * light.r + crystalColor * light.g + stripColor * light.b;
+        vec3 lit = lampColor * light.r + glowColor * light.g + stripColor * light.b;
 
-        // Reflections of the room, blurred where the metal is dull, and of the crystal, worked out from its place.
+        // Reflections of the room, blurred where the metal is dull.
         vec3 eye = normalize(vSeen);
         vec3 bounce = reflect(eye, facing);
         float glance = 1.0 - max(0.0, -dot(eye, facing));
         float strength = shine * shine * (0.4 + 0.9 * glance * glance * glance);
-        vec3 mirror = textureCube(around, bounce, 4.5 * (1.0 - shine)).rgb * min(1.0, 0.25 + light.r * 1.6);
+        vec3 seen = bounce;
+        #ifdef BAY
+          // The room is a box, so find where on its walls the reflection comes from.
+          vec3 far = (sign(bounce) * vec3(0.5, 0.5, 0.5) * ROOM_SIZE * vec3(2.0, 1.0, 2.0) - (vPlace - vec3(0.0, 0.5 * ROOM_SIZE.y, 0.0))) / (bounce + vec3(1e-5));
+          seen = vPlace + bounce * max(0.0, min(far.x, min(far.y, far.z))) - vec3(0.0, 1.7, 0.0);
+        #endif
+        vec3 mirror = textureCube(around, seen, 4.5 * (1.0 - shine)).rgb * min(1.0, 0.25 + light.r * 1.6);
+        #ifndef BAY
+        // The crystal's reflection is worked out from its place.
         float reach = max(0.0, -dot(vPlace.xz, bounce.xz) / max(1e-4, dot(bounce.xz, bounce.xz)));
         vec3 passing = vPlace + bounce * reach;
         float beside = dot(passing.xz, passing.xz) + pow(max(0.0, abs(passing.y - CRYSTAL_Y) - 0.55), 2.0);
         float blur = 0.09 + pow((1.0 - shine) * reach, 2.0) * 0.16;
-        mirror += crystalColor * 1.3 * exp(-beside / blur) * min(1.0, 0.16 / blur) * min(1.0, light.g * 4.0);
+        mirror += glowColor * 1.3 * exp(-beside / blur) * min(1.0, 0.16 / blur) * min(1.0, light.g * 4.0);
+        #endif
         vec3 result = color * lit + mirror * strength * mix(vec3(1.0), vColor, 0.5);
-        result += max(vec3(0.0), vColor - 1.0) * 0.3; // colours above 1 glow
+        result += emissive * 0.4 + max(vec3(0.0), vColor - 1.0) * 0.3; // colours above 1 glow
 
         // Rolls off softly in the bright parts, and a little noise hides steps between dark tones.
         result = 1.0 - exp(-result * 1.7);
@@ -371,7 +445,7 @@ function createStationMaterial(surface, light, color = 0xffffff) {
         gl_FragColor.rgb += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
       }`,
   });
-  made.color = tint;                 // so that it can be recoloured like any other material
+  Object.assign(made, { color: tint, emissive, picture }); // so that it can be recoloured like any other material
   return made;
 }
 
@@ -379,8 +453,9 @@ function createStationMaterial(surface, light, color = 0xffffff) {
 
 // Collects shapes and joins them into one, so that hundreds of parts take one draw call.
 class Parts {
-  constructor(name) {
-    this.name = name;                // of its light in baked-light.js, for parts that stand still
+  constructor(name, look = industrial) {
+    this.name = name;                // of its baked light, for parts that stand still
+    this.look = look;
     this.position = [];
     this.normal = [];
     this.uv = [];
@@ -461,8 +536,8 @@ class Parts {
           }
           for (let p = 0; p < along; p++) {
             const i = start + p * 2;
-            if (sj * sk > 0) face(i, i + 2, i + 3, i + 1);
-            else face(i, i + 1, i + 3, i + 2);
+            if (sj * sk > 0) face(i, i + 1, i + 3, i + 2);
+            else face(i, i + 2, i + 3, i + 1);
           }
         }
       }
@@ -560,7 +635,7 @@ class Parts {
     for (const [name, values] of Object.entries(extra)) put(name, values, 2);
     geometry.setIndex(this.index);
     addTextureDirection(geometry);
-    if (this.name) addCornerLight(geometry, BAKED_LIGHT.parts[this.name], this.name);
+    if (this.name) addCornerLight(geometry, this.look, this.name);
     return geometry;
   }
 }
@@ -602,11 +677,197 @@ function addTextureDirection(geometry) {
   geometry.setAttribute('along', new THREE.Float32BufferAttribute(values, 4));
 }
 
-function addCornerLight(geometry, packed, name) {
+function addCornerLight(geometry, look, name) {
   const { count } = geometry.attributes.position;
-  let light = new Uint8Array(count * 3).fill(110);
+  const size = look === bayLook ? 4 : 3;
+  const packed = look.stored.parts[name];
+  let light = new Uint8Array(count * size).fill(110);
   const stored = packed ? Uint8Array.from(atob(packed), (letter) => letter.charCodeAt(0)) : light;
   if (packed && stored.length === light.length) light = stored;
   else console.warn(`The baked light of "${name}" is out of date. Run tools/bake-light.js.`);
-  geometry.setAttribute('light', new THREE.BufferAttribute(light, 3, true));
+  geometry.setAttribute('light', new THREE.BufferAttribute(light, size, true));
+}
+
+// ---------------------------------------------------------------- walls, floors and ceilings
+
+// Every flat piece has its own area, called a chart, in the picture with the baked light.
+function createShell() {
+  const charts = [];
+  const made = { plates: new Parts(), floor: new Parts() };
+  const spots = { plates: [], floor: [] };
+  const white = new THREE.Color(1, 1, 1);
+
+  return {
+    // Its place in the picture, in pixels. corner, right and up are where it lies in the room.
+    addChart(x, y, width, height, corner, right, up) {
+      const chart = { x, y, width, height, corner, right, up, normal: right.clone().cross(up).normalize() };
+      charts.push(chart);
+      return chart;
+    },
+    // name is 'plates' or 'floor'. Corners go anticlockwise, seen from the side that shows.
+    addFace(name, chart, corners, textureAt, tone = white) {
+      const parts = made[name];
+      const list = corners.map((corner) => {
+        const inside = corner.clone().sub(chart.corner);
+        const [u, v] = [chart.right, chart.up].map((side) => inside.dot(side) / side.lengthSq());
+        // From the middle of the first pixel to the middle of the last, so that neighbours never leak in.
+        spots[name].push((chart.x + 0.5 + u * (chart.width - 1)) / ATLAS, (chart.y + 0.5 + v * (chart.height - 1)) / ATLAS);
+        return parts.corner(corner, chart.normal, ...textureAt(corner, u, v), tone);
+      });
+      for (let i = 2; i < list.length; i++) parts.index.push(list[0], list[i - 1], list[i]);
+    },
+    build(look) {
+      const shell = [
+        new THREE.Mesh(made.plates.build({ spot: spots.plates }), createStationMaterial('wall', 'atlas', 0xffffff, { look })),
+        new THREE.Mesh(made.floor.build({ spot: spots.floor }), createStationMaterial('floor', 'atlas', 0xffffff, { look })),
+      ];
+      for (const mesh of shell) mesh.renderOrder = 1; // after what stands in front, which saves painting it twice
+      return { shell, charts };
+    },
+  };
+}
+
+// ---------------------------------------------------------------- parts that both rooms use
+
+// Colours of the parts. They are muted, and none of them glow, so that nothing looks like part of a puzzle.
+const PAINT = {
+  frame: 0x5c5a57, dark: 0x35343a, case: 0x626a66, pale: 0x9a958c, steel: 0x86868a, rail: 0x7d7468,
+  copper: 0x8f5f45, pipe: 0x6b7478, rubber: 0x18171a, black: 0x1d1c21, wire: 0x4a2b28,
+};
+const at = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z);
+const lying = (x, y, z) => new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(x, y, z);  // a cylinder that points along z
+const sideways = (x, y, z) => new THREE.Matrix4().makeRotationZ(Math.PI / 2).setPosition(x, y, z); // and one along x
+
+// Many copies of one shape, each with its own place and colour, drawn in one go.
+function drawCopies(parent, geometry, copyMaterial, list) {
+  const mesh = new THREE.InstancedMesh(geometry, copyMaterial, list.length);
+  list.forEach(({ matrix, color }, i) => {
+    mesh.setMatrixAt(i, matrix);
+    mesh.setColorAt(i, new THREE.Color(color));
+  });
+  parent.add(mesh);
+  return mesh;
+}
+
+const placed = (x, y, z, width, height, depth) => new THREE.Matrix4().makeScale(width, height, depth).setPosition(x, y, z);
+
+// ---- what hangs on the walls. x runs along a side, y up and z into the room.
+
+const wallFeatures = {
+  // An air vent with slats. A broken one hangs from one corner, with some slats gone.
+  vent(parts, x, y, broken = false) {
+    const [width, height] = [0.86, 0.56];
+    parts.box(PAINT.black, at(x, y, 0.004), width - 0.06, height - 0.06, 0.008, { bevel: 0 });
+    const tilt = at(x, y, 0.035);
+    if (broken) tilt.multiply(at(-width / 2, height / 2, 0.02)).multiply(new THREE.Matrix4().makeRotationZ(-0.16)).multiply(at(width / 2, -height / 2, 0));
+    const add = (color, px, py, ...size) => parts.box(color, tilt.clone().multiply(at(px, py, 0)), ...size);
+    for (const side of [-1, 1]) {
+      add(PAINT.frame, side * (width / 2 - 0.025), 0, 0.05, height, 0.06);
+      add(PAINT.frame, 0, side * (height / 2 - 0.025), width, 0.05, 0.06);
+      for (const end of [-1, 1]) parts.disc(PAINT.steel, tilt.clone().multiply(lying(side * (width / 2 - 0.025), end * (height / 2 - 0.025), 0.033)), 0.011, 0.01, 6);
+    }
+    for (let i = 0; i < 7; i++) {
+      if (broken && (i === 2 || i === 5)) continue;
+      const slat = tilt.clone().multiply(at(0, (i - 3) * 0.064, 0)).multiply(new THREE.Matrix4().makeRotationX(0.65));
+      parts.box(PAINT.frame, slat, width - 0.1, 0.05, 0.008, { bevel: 0.002 });
+    }
+  },
+
+  // Two or three upright pipes with flanges and brackets.
+  risers(parts, x, colors) {
+    colors.forEach((color, i) => {
+      const px = x + (i - (colors.length - 1) / 2) * 0.21;
+      const radius = i % 2 ? 0.035 : 0.055;
+      parts.bar(color, [px, 0.3, 0.1], [px, RING.height, 0.1], radius, 12);
+      for (const y of [0.62, 2.3]) {
+        for (const dy of [-0.012, 0.014]) parts.disc(PAINT.steel, at(px, y + dy, 0.1), radius + 0.028, 0.02);
+        for (let k = 0; k < 6; k++) {
+          const angle = k / 6 * Math.PI * 2;
+          parts.disc(PAINT.dark, at(px + Math.cos(angle) * (radius + 0.016), y, 0.1 + Math.sin(angle) * (radius + 0.016)), 0.006, 0.062, 6);
+        }
+      }
+    });
+    for (const y of [1.2, 1.9, 2.75]) parts.box(PAINT.dark, at(x, y, 0.09), colors.length * 0.21 + 0.06, 0.045, 0.16);
+    // A valve wheel on the first of them, long seized.
+    const px = x - (colors.length - 1) / 2 * 0.21;
+    parts.bar(PAINT.steel, [px, 1.55, 0.1], [px, 1.55, 0.25], 0.014);
+    parts.disc(PAINT.steel, at(px, 1.55, 0.1), 0.075, 0.13);
+    parts.shape(PAINT.rail, at(px, 1.55, 0.25), new THREE.TorusGeometry(0.095, 0.011, 8, 24), 0.6, 0.07);
+    for (let k = 0; k < 3; k++) {
+      const [dx, dy] = [Math.cos(k * 2.09 + 0.3) * 0.093, Math.sin(k * 2.09 + 0.3) * 0.093];
+      parts.bar(PAINT.rail, [px, 1.55, 0.25], [px + dx, 1.55 + dy, 0.25], 0.007, 6);
+    }
+  },
+
+  // A fuse box with tubes for the wires running up from it.
+  junction(parts, x, y) {
+    parts.box(PAINT.case, at(x, y, 0.07), 0.46, 0.62, 0.14, { bevel: 0.014 });
+    parts.box(PAINT.frame, at(x, y, 0.145), 0.38, 0.54, 0.014);
+    parts.box(PAINT.steel, at(x + 0.15, y, 0.16), 0.025, 0.1, 0.03);
+    for (const dy of [-0.2, 0.2]) parts.bar(PAINT.steel, [x - 0.195, y + dy - 0.04, 0.15], [x - 0.195, y + dy + 0.04, 0.15], 0.012);
+    for (const [i, dx] of [-0.15, -0.05, 0.05, 0.15].entries()) {
+      parts.tube(PAINT.steel, [[x + dx, y + 0.3, 0.06], [x + dx, 2.45, 0.06], [x + dx, 2.62, 0.075 + i * 0.002], [x + dx, 2.92, 0.12]], 0.014, { sides: 8, pieces: 10 });
+      parts.disc(PAINT.steel, at(x + dx, y + 0.325, 0.06), 0.022, 0.03, 6);
+    }
+    for (const at_ of [1.95, 2.3]) parts.box(PAINT.dark, at(x, at_, 0.045), 0.4, 0.03, 0.09);
+  },
+
+  // A big service hatch, bolted shut.
+  access(parts, x, y) {
+    parts.box(PAINT.frame, at(x, y, 0.015), 1.2, 1.5, 0.03);
+    parts.box(PAINT.case, at(x, y, 0.035), 1.08, 1.38, 0.03, { bevel: 0.012 });
+    for (const dy of [-0.32, 0.32]) parts.box(PAINT.case, at(x, y + dy, 0.052), 0.86, 0.5, 0.016, { bevel: 0.008 });
+    for (const dx of [-1, 0, 1]) {
+      for (const dy of [-1, -0.33, 0.33, 1]) {
+        if (dx || Math.abs(dy) === 1) parts.disc(PAINT.steel, lying(x + dx * 0.505, y + dy * 0.655, 0.055), 0.017, 0.016, 6);
+      }
+    }
+    for (const dx of [-0.3, 0.3]) parts.tube(PAINT.steel, [[x + dx, y - 0.09, 0.05], [x + dx, y - 0.08, 0.1], [x + dx, y + 0.08, 0.1], [x + dx, y + 0.09, 0.05]], 0.011, { pieces: 10 });
+  },
+
+  // One whose cover has come off, with the wires hanging out. The cover leans on the wall below.
+  torn(parts, x, y) {
+    const [width, height] = [0.9, 0.7];
+    parts.box(PAINT.black, at(x, y, 0.004), width, height, 0.008, { bevel: 0 });
+    for (const side of [-1, 1]) {
+      parts.box(PAINT.frame, at(x + side * (width / 2 + 0.02), y, 0.03), 0.06, height + 0.1, 0.06);
+      parts.box(PAINT.frame, at(x, y + side * (height / 2 + 0.02), 0.03), width + 0.1, 0.06, 0.06);
+    }
+    for (let i = 0; i < 4; i++) parts.box(i % 2 ? PAINT.steel : PAINT.case, at(x - 0.32 + i * 0.2, y + 0.12, 0.03), 0.13, 0.28, 0.05);
+    const random = createRandom(5);
+    for (let i = 0; i < 8; i++) {
+      const from = x - 0.36 + i * 0.1;
+      const drop = 0.25 + random() * 0.55;
+      const out = 0.1 + random() * 0.12;
+      const drift = (random() - 0.5) * 0.25;
+      parts.tube(i % 3 ? PAINT.rubber : PAINT.wire, [[from, y + 0.02, 0.04], [from, y - 0.12, 0.09], [from + drift * 0.4, y - height / 2, out], [from + drift, y - height / 2 - drop, out * 0.75]], 0.008, { sides: 5, pieces: 10 });
+    }
+    const cover = at(x + 0.12, 0.44, 0.2).multiply(new THREE.Matrix4().makeRotationX(-0.24)).multiply(new THREE.Matrix4().makeRotationZ(0.05));
+    parts.box(PAINT.case, cover, width, height, 0.02);
+    parts.box(PAINT.case, cover.clone().multiply(at(0, 0, 0.014)), width - 0.2, height - 0.2, 0.012);
+  },
+};
+// A door leaf with raised panels and rivets, around its own middle.
+function createDoorShape(width, height, depth) {
+  const parts = new Parts();
+  parts.box(0xffffff, new THREE.Matrix4(), width, height, depth, { bevel: 0.01, piece: 0.5 });
+  for (const y of [-1, 1]) {
+    for (const x of [-1, 1]) {
+      parts.box(0xffffff, at(x * width / 4, y * height / 4, 0), width / 2 - 0.12, height / 2 - 0.2, depth + 0.04, { bevel: 0.018, piece: 0.5 });
+      for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        parts.disc(0xb0b0b0, lying(x * width / 4 + dx * (width / 4 - 0.1), y * height / 4 + dy * (height / 4 - 0.14), 0), 0.014, depth + 0.06, 6);
+      }
+    }
+  }
+  return parts.build();
+}
+
+// Turns a door made by createDoor into worn metal.
+function wearDoor({ mesh, stripe, button }, look) {
+  mesh.geometry = createDoorShape(DOOR.width, DOOR.height, 0.1);
+  mesh.material = createStationMaterial('metal', 'guess', 0xffffff, { look });
+  stripe.geometry = new Parts().box(0xffffff, new THREE.Matrix4(), DOOR.width, 0.12, 0.13).build();
+  stripe.material = createStationMaterial('metal', 'guess', 0xffffff, { look });
+  button.plate.geometry = new Parts().box(0xffffff, new THREE.Matrix4(), 1, 1, 1, { bevel: 0.03, piece: 2 }).build();
+  button.plate.material = createStationMaterial('metal', 'guess', 0xffffff, { look });
 }

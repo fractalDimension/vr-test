@@ -1,6 +1,7 @@
 'use strict';
 /* global THREE, createRandom, shuffle, createMatchPuzzle, createRoutePuzzle, traceRoute,
-   createScannerPuzzle, tileEdges, createWiring, LEFT, RIGHT, engineRoom */
+   createScannerPuzzle, tileEdges, createWiring, LEFT, RIGHT, engineRoom, bay, bayLook, Parts, PAINT, at, createStationMaterial,
+   createLooseMetal, createRack, createStands, createPictureBox, createSoftShadow, createGlowPool, createScannerModel */
 
 // ---------------------------------------------------------------- settings
 
@@ -139,10 +140,11 @@ scene.add(cargoBay);
 
 const material = (color) => new THREE.MeshLambertMaterial({ color });
 
-// The room is made of plain boxes, all drawn in one go to stay cheap on the headset.
+// The room as plain boxes. They are never seen, only tested against, which is quick; cargo-bay.js
+// makes what you see in the same places.
 // Solid boxes are things you can put objects on and cannot walk through.
 const boxes = [];
-const containers = []; // in the corners; drawn separately because they have a texture
+const containers = []; // in the corners
 const walls = [];      // the two walls with an opening in them
 const solids = [];
 const createBox = (color, x, y, z, width, height, depth) => ({
@@ -160,12 +162,13 @@ function addContainer(...values) {
 
 // A wall made in one piece, so there are no joints to see around the opening.
 // It faces +z, with its front at z = 0. The opening is measured from the middle of the floor.
-function addWallWithOpening(color, width, thickness, left, right, bottom, top) {
+function addWallWithOpening(width, thickness, left, right, bottom, top) {
   const rectangle = (path, x1, y1, x2, y2) => path.moveTo(x1, y1).lineTo(x2, y1).lineTo(x2, y2).lineTo(x1, y2).closePath();
   const shape = rectangle(new THREE.Shape(), -width / 2, -0.2, width / 2, ROOM.height);
   shape.holes.push(rectangle(new THREE.Path(), left, bottom, right, top));
   const geometry = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
-  const mesh = new THREE.Mesh(geometry.translate(0, 0, -thickness), material(color));
+  const mesh = new THREE.Mesh(geometry.translate(0, 0, -thickness), new THREE.MeshBasicMaterial());
+  mesh.visible = false;
   cargoBay.add(mesh);
   walls.push(mesh);
   return mesh;
@@ -174,8 +177,6 @@ function addWallWithOpening(color, width, thickness, left, right, bottom, top) {
 function buildRoom() {
   const { x, z, height } = ROOM;
   const wall = 0x8796a8;
-  const trim = 0x74839a;       // close to the walls, so nothing in the room looks like a power cable
-  const frame = 0x4c5b70;
   const middle = height / 2;
   const outerX = x + WALL / 2;
   const outerZ = z + WALL / 2;
@@ -191,36 +192,19 @@ function buildRoom() {
     const top = SPACE_WINDOW.y + SPACE_WINDOW.height / 2;
     const far = SPACE_WINDOW.z - SPACE_WINDOW.width / 2;
     const near = SPACE_WINDOW.z + SPACE_WINDOW.width / 2;
-    const mesh = addWallWithOpening(wall, z * 2, 0.25, -near, -far, bottom, top);
+    const mesh = addWallWithOpening(z * 2, 0.25, -near, -far, bottom, top);
     mesh.position.set(-x, 0, 0);
     mesh.rotation.y = Math.PI / 2;
-    // Frame, and one bar across the glass.
-    for (const edge of [bottom, top]) addBox(frame, -x, edge, SPACE_WINDOW.z, 0.12, 0.1, SPACE_WINDOW.width + 0.1, false);
-    for (const edge of [far, near]) addBox(frame, -x, SPACE_WINDOW.y, edge, 0.12, SPACE_WINDOW.height, 0.1, false);
-    addBox(frame, -x - 0.15, SPACE_WINDOW.y, SPACE_WINDOW.z + 0.5, 0.06, SPACE_WINDOW.height, 0.06, false);
   }
   addBox(wall, outerX, middle, 0, WALL, height, z * 2);
   addBox(wall, 0, middle, outerZ, x * 2, height, WALL);
   // The wall ahead, with the doorway and a short passage behind it.
-  addWallWithOpening(wall, x * 2, WALL, doorLeft, doorRight, -0.1, DOOR.height).position.z = -z;
+  addWallWithOpening(x * 2, WALL, doorLeft, doorRight, -0.1, DOOR.height).position.z = -z;
   solids.push(
     createBox(wall, (-x + doorLeft) / 2, middle, -outerZ, x + doorLeft, height, WALL),
     createBox(wall, (x + doorRight) / 2, middle, -outerZ, x - doorRight, height, WALL),
     createBox(wall, DOOR.x, (DOOR.height + height) / 2, -outerZ, DOOR.width, height - DOOR.height, WALL),
   );
-
-  // Skirting, ribs and ceiling lights.
-  for (const side of [-1, 1]) {
-    addBox(trim, side * (x - 0.03), 0.15, 0, 0.06, 0.3, z * 2, false);
-    for (const at of [-3.2, 0.9, 3.2]) addBox(trim, side * (x - 0.08), middle, at, 0.16, height, 0.22, false);
-    addBox(new THREE.Color(14, 14, 14), side * 1.8, height - 0.03, 0, 0.35, 0.06, 5.5, false);
-  }
-  addBox(trim, (-x + doorLeft - 0.18) / 2, 0.15, -z + 0.03, x + doorLeft - 0.18, 0.3, 0.06, false);
-  // Door frame.
-  for (const side of [-1, 1]) {
-    addBox(0xd5deea, DOOR.x + side * (DOOR.width / 2 + 0.09), DOOR.height / 2, -z + 0.05, 0.18, DOOR.height, 0.1, false);
-  }
-  addBox(0xd5deea, DOOR.x, DOOR.height + 0.09, -z + 0.05, DOOR.width + 0.36, 0.18, 0.1, false);
 
   // Big containers in the corners.
   addContainer(0x62b4bd, -3.6, 0.6, 3.1, 1.6, 1.2, 1.4);
@@ -240,6 +224,13 @@ function drawBoxes(list, boxMaterial, parent = cargoBay) {
   return mesh;
 }
 
+// Boxes that are only there for rays to hit.
+function createBlocks(list, parent = cargoBay) {
+  const mesh = drawBoxes(list, new THREE.MeshBasicMaterial(), parent);
+  mesh.visible = false;
+  return mesh;
+}
+
 function createTexture(width, height, paint) {
   const picture = document.createElement('canvas');
   picture.width = width;
@@ -251,64 +242,8 @@ function createTexture(width, height, paint) {
   return texture;
 }
 
-// Ribbed, scuffed metal in greys, which each container tints with its own colour.
-const containerTexture = createTexture(512, 512, (ctx, w, h) => {
-  const random = createRandom(3);
-  ctx.fillStyle = '#d0d0d0';
-  ctx.fillRect(0, 0, w, h);
-  // Upright ribs: a light edge, a flat face, then a dark groove.
-  for (let x = 40; x < w - 40; x += 54) {
-    ctx.fillStyle = '#f4f4f4';
-    ctx.fillRect(x, 40, 6, h - 80);
-    ctx.fillStyle = '#8c8c8c';
-    ctx.fillRect(x + 32, 40, 16, h - 80);
-    ctx.fillStyle = '#6a6a6a';
-    ctx.fillRect(x + 32, 40, 5, h - 80);
-  }
-  // Scratches and grime.
-  for (let i = 0; i < 70; i++) {
-    ctx.fillStyle = random() < 0.5 ? 'rgba(255, 255, 255, 0.35)' : 'rgba(0, 0, 0, 0.22)';
-    ctx.fillRect(random() * w, random() * h, 6 + random() * 46, 2 + random() * 3);
-  }
-  const grime = ctx.createLinearGradient(0, h * 0.55, 0, h);
-  grime.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  grime.addColorStop(1, 'rgba(0, 0, 0, 0.35)');
-  ctx.fillStyle = grime;
-  ctx.fillRect(0, 0, w, h);
-  // Frame, corner plates and bolts.
-  ctx.strokeStyle = '#a4a4a4';
-  ctx.lineWidth = 40;
-  ctx.strokeRect(20, 20, w - 40, h - 40);
-  ctx.strokeStyle = '#5c5c5c';
-  ctx.lineWidth = 5;
-  ctx.strokeRect(40, 40, w - 80, h - 80);
-  ctx.strokeRect(3, 3, w - 6, h - 6);
-  for (const x of [0, w - 76]) {
-    for (const y of [0, h - 76]) {
-      ctx.fillStyle = '#bdbdbd';
-      ctx.fillRect(x, y, 76, 76);
-      ctx.strokeRect(x + 3, y + 3, 70, 70);
-      ctx.fillStyle = '#4a4a4a';
-      ctx.beginPath();
-      ctx.arc(x + 38, y + 38, 11, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-});
-
-const boxMesh = drawBoxes(boxes, new THREE.MeshLambertMaterial());
-const containerMesh = drawBoxes(containers, new THREE.MeshLambertMaterial({ map: containerTexture }));
-
-// Floor panel lines.
-{
-  const points = [];
-  for (let x = -4; x <= 4; x++) points.push(x, 0, -ROOM.z, x, 0, ROOM.z);
-  for (let z = -3; z <= 3; z++) points.push(-ROOM.x, 0, z, ROOM.x, 0, z);
-  const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
-  const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x475262 }));
-  lines.position.y = 0.004;
-  cargoBay.add(lines);
-}
+const boxMesh = createBlocks(boxes);
+const containerMesh = createBlocks(containers);
 
 // ---------------------------------------------------------------- outside the window
 
@@ -595,12 +530,9 @@ function playTones(frequencies, length, type = 'sine') {
 
 // The objects of the puzzle being played.
 const objects = [];
-const shadowGeometry = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
 
 function createObject(group, mesh, size) {
-  const shadow = new THREE.Mesh(shadowGeometry, new THREE.MeshBasicMaterial({
-    color: 0x000000, transparent: true, opacity: 0.25, depthWrite: false,
-  }));
+  const shadow = createSoftShadow(0, 0, 3, 3);
   group.add(mesh, shadow);
   return {
     mesh, shadow, size,
@@ -680,6 +612,7 @@ function emptyGroup(group) {
     if (item.geometry) item.geometry.dispose();
     if (item.material) {
       if (item.material.map) item.material.map.dispose();
+      if (item.material.picture) item.material.picture.dispose();
       item.material.dispose();
     }
     if (item.isInstancedMesh) item.dispose();
@@ -1005,11 +938,10 @@ const cargoPuzzle = {
       createBox(0x3b4759, RACK.x, RACK.height / 2, RACK.z, width + 0.1, RACK.height, RACK.depth),
       ...SHELVES,
     ];
-    const furniture = drawBoxes(this.solids, new THREE.MeshLambertMaterial());
-    const stack = drawBoxes(STACK, new THREE.MeshLambertMaterial({ map: containerTexture }));
     this.solids.push(...STACK);
-    this.blockers = [containerMesh, furniture, stack];
-    group.add(furniture, stack);
+    const furniture = createBlocks(this.solids, group);
+    this.blockers = [containerMesh, furniture];
+    group.add(createRack(width), createSoftShadow(RACK.x, RACK.z + 0.1, width + 0.9, RACK.depth + 0.8));
     this.notepad = createNotepad(group);
 
     // Pad numbers along the front of the rack.
@@ -1028,10 +960,9 @@ const cargoPuzzle = {
       group, i, RACK.x + (i - (count - 1) / 2) * RACK.spacing, RACK.height, RACK.z, RACK.spacing, RACK.depth, CRATE_SIZE,
     ));
 
-    const geometry = new THREE.BoxGeometry(CRATE_SIZE, CRATE_SIZE, CRATE_SIZE);
     this.objects = this.pads.map(() => {
       const texture = createTexture(256, 256, () => {});
-      const crate = createObject(group, new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ map: texture })), CRATE_SIZE);
+      const crate = createObject(group, createPictureBox(CRATE_SIZE, texture), CRATE_SIZE);
       return Object.assign(crate, { texture });
     });
   },
@@ -1417,6 +1348,13 @@ function drawCylinders(list, cylinderMaterial) {
   return mesh;
 }
 
+// Containers stacked in the middle, so that you cannot see across the room.
+const ROUTE_STACK = [
+  createBox(0x62b4bd, 0.1, 0.6, 0.8, 1.7, 1.2, 1.4),
+  createBox(0xe08a5c, 0, 1.65, 0.85, 1.2, 0.9, 1.1),
+  createBox(0x8c9fe0, -1.25, 0.45, 1, 0.9, 0.9, 0.9),
+];
+
 const powerPuzzle = {
   title: 'Get power to the door',
   solvedTitle: 'Power restored',
@@ -1428,7 +1366,7 @@ const powerPuzzle = {
   objects: [],
   pads: [],
   solids: [],
-  ownContainers: true,               // stacked in the middle, so you cannot see across the room
+  ownContainers: true,               // ROUTE_STACK, instead of those in the corners
   puzzle: null,
   trace: null,                       // where the power gets to
   firstTurns: [],
@@ -1439,57 +1377,32 @@ const powerPuzzle = {
 
   build({ columns, rows }) {
     const { group } = this;
-    const containers = [
-      createBox(0x62b4bd, 0.1, 0.6, 0.8, 1.7, 1.2, 1.4),
-      createBox(0xe08a5c, 0, 1.65, 0.85, 1.2, 0.9, 1.1),
-      createBox(0x8c9fe0, -1.25, 0.45, 1, 0.9, 0.9, 0.9),
-    ];
     const { x, z } = POWER.generator;
-    this.solids = [createBox(0, x, 0.9, z, 0.8, 1.8, 0.8), ...containers];
+    this.solids = [createBox(0, x, 0.9, z, 0.8, 1.8, 0.8), ...ROUTE_STACK];
     this.buildGenerator(x, z);
-    const containerStack = drawBoxes(containers, new THREE.MeshLambertMaterial({ map: containerTexture }));
-    this.furniture = [this.generator, containerStack];
-    group.add(containerStack);
+    this.furniture = [createBlocks(this.solids, group)];
 
     // Where the power goes into the door, with a gauge that lights up.
     const [socketAt, socketY] = wallPoint(POWER.socket);
-    group.add(drawBoxes([createWallBox(0x4a586c, socketAt, socketAt + 0.2, socketY, 0.42, 0, 0.12)], new THREE.MeshLambertMaterial()));
+    const { position, half } = createWallBox(0, socketAt, socketAt + 0.2, socketY, 0.42, 0, 0.12);
+    const casing = new Parts().box(PAINT.dark, at(...position.toArray()), half.x * 2, half.y * 2, half.z * 2, { bevel: 0.014 });
+    group.add(createLooseMetal(casing));
     this.gauge = drawBoxes([0, 1, 2, 3].map((i) => createWallBox(
       0xffffff, socketAt + 0.04, socketAt + 0.16, socketY - 0.135 + i * 0.09, 0.055, 0.12, 0.01,
     )), new THREE.MeshBasicMaterial());
     group.add(this.gauge);
 
     // Tiles, listed row by row from the top. Each puzzle puts them somewhere else.
-    this.plates = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), columns.length * rows);
+    this.plates = new THREE.InstancedMesh(
+      new Parts().box(0xffffff, new THREE.Matrix4(), 1, 1, 1, { bevel: 0.05, piece: 2 }).build(),
+      createStationMaterial('metal', 'guess', 0xffffff, { look: bayLook }), columns.length * rows,
+    );
     group.add(this.plates);
   },
 
-  // A glowing core in a cage of rings and rods, on a round base.
+  // The bright parts of the generator. Its cage is in cargo-bay.js.
   buildGenerator(x, z) {
-    const outletY = wallPoint(POWER.outlet)[1];
-    const steel = 0xaebccd;
-    const dark = 0x3a475a;
-    const rods = [0, 1, 2, 3].map((i) => {
-      const angle = Math.PI / 4 + i * Math.PI / 2;
-      return [steel, x + Math.cos(angle) * 0.29, 1.02, z + Math.sin(angle) * 0.29, 0.028, 1.1];
-    });
-    this.generator = drawCylinders([
-      [dark, x, 0.2, z, 0.42, 0.4],
-      [steel, x, 0.44, z, 0.36, 0.08],
-      ...rods,
-      [dark, x, 0.72, z, 0.33, 0.06],
-      [dark, x, 1.02, z, 0.33, 0.06],
-      [dark, x, 1.32, z, 0.33, 0.06],
-      [steel, x, 1.6, z, 0.36, 0.08],
-      [dark, x, 1.7, z, 0.24, 0.12],
-      [steel, x, 1.8, z, 0.1, 0.1],
-      // The pipe that feeds the wall.
-      [steel, (x + ROOM.x) / 2 + 0.12, outletY, z, 0.07, ROOM.x - x - 0.24, true],
-      [dark, ROOM.x - 0.03, outletY, z, 0.12, 0.06, true],
-      [dark, x + 0.34, outletY, z, 0.11, 0.08, true],
-    ], new THREE.MeshLambertMaterial());
-
-    // Bright parts: the core, then rings that light up one after another.
+    // The core, then rings that light up one after another.
     this.core = drawCylinders([
       [0xffffff, x, 1.02, z, 0.19, 1.1],
       ...[0.57, 0.87, 1.17, 1.47].map((y) => [0xffffff, x, y, z, 0.25, 0.05]),
@@ -1500,7 +1413,8 @@ const powerPuzzle = {
     this.halo.position.set(x, 1.05, z);
 
     const label = addPanel(0.44, 0.13, 400);
-    label.mesh.position.set(x, 0.22, z + 0.425);
+    label.mesh.position.set(x, 0.21, z + 0.428);
+    this.pool = createGlowPool(x, z, 3.4);
     label.draw((ctx, w, h) => {
       ctx.fillStyle = COLORS.amber;
       ctx.font = font(30, 600);
@@ -1508,7 +1422,7 @@ const powerPuzzle = {
       ctx.textBaseline = 'middle';
       ctx.fillText('Generator', w / 2, h / 2);
     });
-    this.group.add(this.generator, this.core, this.halo, label.mesh);
+    this.group.add(this.core, this.halo, this.pool, label.mesh);
   },
 
   create(random, settings) {
@@ -1600,6 +1514,7 @@ const powerPuzzle = {
     }
     this.core.instanceColor.needsUpdate = true;
     this.halo.material.color.copy(powered).multiplyScalar(0.6 + 0.12 * Math.sin(this.time * 5));
+    this.pool.material.color.copy(this.halo.material.color).multiplyScalar(0.45);
     camera.getWorldPosition(tmpV);
     this.halo.rotation.y = Math.atan2(tmpV.x - this.halo.position.x, tmpV.z - this.halo.position.z);
 
@@ -1854,8 +1769,11 @@ const scannerPuzzle = {
       createBox(0x3b4759, PEDESTAL.x, PEDESTAL.height / 2, PEDESTAL.z, 0.44, PEDESTAL.height, 0.44),
       createBox(0x3b4759, SCANNER.padX, 0.3, RACK.z, 0.8, 0.6, RACK.depth),
     ];
-    this.furniture = drawBoxes(this.solids, new THREE.MeshLambertMaterial());
-    group.add(this.furniture);
+    this.furniture = createBlocks(this.solids, group);
+    group.add(createStands(places, 0.46, SCANNER.standHeight), ...places.map(([x, z]) => createSoftShadow(x, z, 1.4, 1.4)));
+    const pool = createGlowPool(PEDESTAL.x, PEDESTAL.z, 2.4);
+    pool.material.color.setRGB(0.04, 0.16, 0.22);
+    group.add(pool);
 
     const label = addPanel(0.7, 0.2, 400);
     label.mesh.position.set(SCANNER.padX, 0.42, RACK.z + RACK.depth / 2 + 0.005);
@@ -1869,7 +1787,6 @@ const scannerPuzzle = {
     group.add(label.mesh);
     this.pads = [createPad(group, 0, SCANNER.padX, 0.6, RACK.z, 0.8, RACK.depth, size)];
 
-    const geometry = new THREE.BoxGeometry(size, size, size);
     this.objects = places.map(([x, z], i) => {
       const name = 'ABCDE'[i];
       const texture = createTexture(256, 256, (ctx, w, h) => {
@@ -1882,7 +1799,7 @@ const scannerPuzzle = {
         ctx.font = font(44, 700);
         ctx.fillText(name, 22, 56);
       });
-      const box = createObject(group, new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ map: texture })), size);
+      const box = createObject(group, createPictureBox(size, texture), size);
       box.home.set(x, SCANNER.standHeight + size / 2, z);
       const outlines = new THREE.CanvasTexture(document.createElement('canvas'));
       outlines.image.width = VIEW_PIXELS * 3;
@@ -1946,14 +1863,7 @@ const scannerPuzzle = {
     this.beam.visible = false;
     group.add(this.beam);
 
-    if (!this.model) {
-      this.model = drawBoxes([
-        createBox(0xd7dee8, 0, 0, 0.02, 0.06, 0.07, 0.2),
-        createBox(0x2c3950, 0, -0.08, 0.07, 0.04, 0.11, 0.05),
-        createBox(0x73ffd9, 0, 0, -0.09, 0.045, 0.05, 0.03),
-        createBox(0xffb454, 0, 0.04, 0.05, 0.03, 0.02, 0.07),
-      ], new THREE.MeshLambertMaterial());
-    }
+    this.model = this.model || createScannerModel();
   },
 
   create(random, settings) {
@@ -2012,12 +1922,13 @@ const scannerPuzzle = {
 
     if (this.scanned) {
       // Lay the paint over the side that was hit. Only that side shows an outline.
-      const normal = hit.face.normal.toArray().map(Math.round);
-      const view = normal.findIndex((value) => value !== 0);
+      // At a bevelled edge, that is the side it leans to most.
+      const lean = hit.face.normal.toArray();
+      const view = lean.map(Math.abs).indexOf(Math.max(...lean.map(Math.abs)));
       const axes = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
       const [across, up] = VIEW_AXES[view];
       this.paintPlace.makeBasis(axes[across], axes[up], axes[view])
-        .setPosition(hit.face.normal.clone().multiplyScalar(SCANNER.boxSize / 2 + 0.003));
+        .setPosition(axes[view].clone().multiplyScalar(Math.sign(lean[view]) * (SCANNER.boxSize / 2 + 0.003)));
       const { uniforms } = this.paint.material;
       uniforms.outlines.value = box.outlines;
       uniforms.view.value = view;
@@ -2137,7 +2048,7 @@ function newGame(number = 1000 + Math.floor(Math.random() * 9000), typeName = ''
   for (const other of Object.values(puzzleTypes)) other.group.visible = other === type;
   objects.splice(0, objects.length, ...type.objects);
   solids.push(...type.solids, ...(type.ownContainers ? [] : containers));
-  containerMesh.visible = !type.ownContainers;
+  bay.show(typeKey);
   drawHelpSign(type.headsetHelp);
 
   setDoor(cargoDoor, 'locked', Boolean(type.cutsDoorPower));
@@ -2349,7 +2260,7 @@ function updateShadows() {
     const height = Math.max(0, position.y - half.y - ground);
     shadow.position.set(position.x, ground + 0.008, position.z);
     shadow.scale.setScalar(Math.max(half.x, half.z) * (1.15 + height * 0.4));
-    shadow.material.opacity = 0.3 / (1 + height * 2.5);
+    shadow.material.opacity = 0.75 / (1 + height * 2.5);
   }
 }
 
@@ -3101,6 +3012,7 @@ function frame(milliseconds) {
   updateDoor(cargoDoor, holders, dt);
   engineRoom.update(holders, dt, inVr || playing);
   updateShadows();
+  if (cargoBay.visible) bay.update([game.type.group, engineRoom.group, rig]);
   renderer.render(scene, camera);
 }
 
@@ -3109,6 +3021,7 @@ function frame(milliseconds) {
 // and ?room=pistons there with its first puzzle already finished.
 const options = new URLSearchParams(window.location.search);
 const requested = Number(options.get('shipment'));
+bay.build();
 engineRoom.build();
 setLevel(options.get('difficulty') || game.level);
 setStartRoom(options.get('room') || game.startRoom);
