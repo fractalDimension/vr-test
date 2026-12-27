@@ -1,11 +1,15 @@
 'use strict';
-// Works out the light and soft shadows of the engine room and writes them to baked-light.js.
-// Run it after changing the shape of the room or its parts; it takes a few minutes:
+// Works out the light and soft shadows of a room and writes them to a file: the engine room's to
+// baked-light.js, the cargo bay's to baked-bay.js. Run it after changing the shape of a room or
+// its parts; it takes some minutes:
 //
-//   npm install --no-save playwright && node tools/bake-light.js
+//   npm install --no-save playwright && node tools/bake-light.js ring     (or: bay)
 //
 // It opens the game in a browser to read its shapes, follows rays of light around the room, and
 // stores what arrives in each spot.
+//
+// Light is kept in a few channels, so that the game can change them separately. A channel is one
+// kind of light with one set of furniture in its way: every group of shapes lists its channels.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -142,15 +146,14 @@ const PATTERN = Array.from({ length: 256 }, (_, i) => [radical(i + 1, 2), radica
 
 if (!isMainThread) {
   const { scene } = workerData;
-  const tree = buildTree(scene.triangles);
-  const extra = buildTree(scene.pistonTriangles);
-  const { lamps, strips, spots, normals } = scene;
+  const { lights, spots, normals, channels } = scene;
   const stored = new Float32Array(scene.stored);
+  const groups = scene.groups.map((group) => ({ ...group, tree: buildTree(group.triangles) }));
 
-  // Light straight from the lamps, the crystal and the strips, and the first two again with the pistons in the way.
+  // Light straight from its sources.
   const direct = (px, py, pz, nx, ny, nz, r1, r2, out) => {
     out.fill(0);
-    const see = (lx, ly, lz, weight, channel, facing) => {
+    const see = (lx, ly, lz, weight, into, facing) => {
       const [dx, dy, dz] = [lx - px, ly - py, lz - pz];
       const square = dx * dx + dy * dy + dz * dz;
       const length = Math.sqrt(square);
@@ -160,60 +163,70 @@ if (!isMainThread) {
       if (lean <= 0) return;
       const amount = weight * cos * lean / (square + 0.004);
       if (amount < 1e-5) return;
-      if (trace(tree, px, py, pz, dx / length, dy / length, dz / length, length - 0.03, true)) return;
-      out[channel] += amount;
-      if (channel < 2 && !trace(extra, px, py, pz, dx / length, dy / length, dz / length, length - 0.03, true)) out[3 + channel] += amount;
+      let open = into;
+      for (const { tree, blocks } of groups) {
+        const blocked = open.filter((channel) => blocks.includes(channel));
+        if (blocked.length && trace(tree, px, py, pz, dx / length, dy / length, dz / length, length - 0.03, true)) {
+          open = open.filter((channel) => !blocked.includes(channel));
+          if (!open.length) return;
+        }
+      }
+      for (const channel of open) out[channel] += amount;
     };
-    // A tube shines sideways, and its housing covers the upper half.
-    for (const { from, to } of lamps) {
-      for (let i = 0; i < 4; i++) {
-        const t = (i + r1) / 4;
-        see(from[0] + (to[0] - from[0]) * t, from[1] - 0.03 + (to[1] - from[1]) * t, from[2] + (to[2] - from[2]) * t, 2.3 / 4, 0,
-          (dx, dy) => (dy > -0.05 ? 1 : 0) * (0.35 + 0.65 * Math.max(0, dy)));
+    for (const light of lights) {
+      const { kind, power, into } = light;
+      if (kind === 'crystal') {
+        for (let i = 0; i < 14; i++) {
+          const angle = (i * 0.618 + r1) * Math.PI * 2;
+          const y = ((i + r2) / 14 - 0.5) * 1.7;
+          const radius = 0.42 * (1 - Math.abs(y) / 1.15);
+          see(Math.sin(angle) * radius, light.y + y, Math.cos(angle) * radius, power / 14, into, () => 1);
+        }
+        continue;
       }
-    }
-    for (let i = 0; i < 14; i++) {
-      const angle = (i * 0.618 + r1) * Math.PI * 2;
-      const y = ((i + r2) / 14 - 0.5) * 1.7;
-      const radius = 0.42 * (1 - Math.abs(y) / 1.15);
-      see(Math.sin(angle) * radius, scene.crystal + y, Math.cos(angle) * radius, 11 / 14, 1, () => 1);
-    }
-    for (const { from, to, out: way } of strips) {
-      const near = Math.hypot((from[0] + to[0]) / 2 - px, (from[2] + to[2]) / 2 - pz);
-      if (near > 5) continue;
+      if (kind === 'window') {
+        for (let i = 0; i < 16; i++) {
+          const [u, v] = [((i % 4) + r1) / 4 - 0.5, (Math.floor(i / 4) + r2) / 4 - 0.5];
+          see(light.x, light.y + v * light.height, light.z + u * light.width, power / 16, into, (dx) => Math.max(0, -dx));
+        }
+        continue;
+      }
+      const { from, to, out: way } = light;
+      if (kind === 'strip' && Math.hypot((from[0] + to[0]) / 2 - px, (from[2] + to[2]) / 2 - pz) > 5) continue;
       for (let i = 0; i < 4; i++) {
-        const t = (i + r2) / 4;
-        see(from[0] + (to[0] - from[0]) * t, from[1], from[2] + (to[2] - from[2]) * t, 0.09 / 4, 2,
-          (dx, dy, dz) => 0.15 + 0.85 * Math.max(0, -(dx * way[0] + dz * way[2])));
+        const t = (i + (kind === 'tube' ? r1 : r2)) / 4;
+        const [x, y, z] = from.map((value, k) => value + (to[k] - value) * t);
+        // A tube shines sideways, and its housing covers the upper half. A strip shines ahead.
+        if (kind === 'tube') see(x, y - 0.03, z, power / 4, into, (dx, dy) => (dy > -0.05 ? 1 : 0) * (0.35 + 0.65 * Math.max(0, dy)));
+        else see(x, y, z, power / 4, into, (dx, dy, dz) => 0.15 + 0.85 * Math.max(0, -(dx * way[0] + dz * way[2])));
       }
     }
   };
 
-  const found = new Float32Array(3);
-  // What a surface that was hit gives back: its light from the rounds before, in the middle of its corners.
-  const readHit = () => {
+  // What the surface that was just hit gives back: its light from the round before, between its corners.
+  const readHit = (group, found) => {
     const at = hit.triangle * 3;
-    const w = 1 - hit.u - hit.v;
-    const weights = [w, hit.u, hit.v];
+    const weights = [1 - hit.u - hit.v, hit.u, hit.v];
     found.fill(0);
-    const isShell = hit.triangle < scene.shellTriangles;
-    let [sx, sy] = [0, 0];
-    for (let k = 0; k < 3; k++) {
-      if (isShell) {
-        sx += scene.shellSpots[(at + k) * 2] * weights[k];
-        sy += scene.shellSpots[(at + k) * 2 + 1] * weights[k];
-      } else {
-        const spot = scene.partSpots[at + k - scene.shellTriangles * 3];
-        for (let c = 0; c < 3; c++) found[c] += stored[spot * 5 + c] * weights[k];
+    if (group.shellSpots) {
+      let [sx, sy] = [0, 0];
+      for (let k = 0; k < 3; k++) {
+        sx += group.shellSpots[(at + k) * 2] * weights[k];
+        sy += group.shellSpots[(at + k) * 2 + 1] * weights[k];
       }
-    }
-    if (isShell) {
       const spot = scene.pixelSpots[Math.min(1023, Math.floor(sy * 1024)) * 1024 + Math.min(1023, Math.floor(sx * 1024))];
-      if (spot) for (let c = 0; c < 3; c++) found[c] = stored[(spot - 1) * 5 + c];
+      if (spot) for (let c = 0; c < channels; c++) found[c] = stored[(spot - 1) * channels + c] * group.albedo;
+      return;
     }
-    return isShell ? scene.albedo.shell : scene.albedo.parts;
+    for (let k = 0; k < 3; k++) {
+      const spot = group.partSpots[at + k];
+      for (let c = 0; c < channels; c++) found[c] += stored[spot * channels + c] * weights[k] * group.albedo;
+    }
   };
 
+  const found = new Float32Array(channels);
+  const nearest = new Float32Array(channels);
+  const given = new Float32Array(channels);
   const gather = (px, py, pz, nx, ny, nz, r1, r2, out) => {
     out.fill(0);
     // Two directions along the surface.
@@ -227,18 +240,26 @@ if (!isMainThread) {
       const angle = ((PATTERN[i][1] + r2) % 1) * Math.PI * 2;
       const [r, z] = [Math.sqrt(u), Math.sqrt(1 - u)];
       const [x, y] = [Math.cos(angle) * r, Math.sin(angle) * r];
-      if (trace(tree, px, py, pz, tx * x + bx * y + nx * z, ty * x + by * y + ny * z, tz * x + bz * y + nz * z, 30, false)) {
-        const albedo = readHit();
-        for (let c = 0; c < 3; c++) out[c] += found[c] * albedo / BOUNCE_RAYS;
+      const [dx, dy, dz] = [tx * x + bx * y + nx * z, ty * x + by * y + ny * z, tz * x + bz * y + nz * z];
+      nearest.fill(30);
+      given.fill(0);
+      for (const group of groups) {
+        if (!trace(group.tree, px, py, pz, dx, dy, dz, 30, false)) continue;
+        const { distance } = hit;
+        readHit(group, found);
+        for (const c of group.blocks) {
+          if (distance >= nearest[c]) continue;
+          nearest[c] = distance;
+          given[c] = found[c];
+        }
       }
+      for (let c = 0; c < channels; c++) out[c] += given[c] / BOUNCE_RAYS;
     }
-    out[3] = out[0];
-    out[4] = out[1];
   };
 
-  const out = new Float32Array(5);
+  const out = new Float32Array(channels);
   parentPort.on('message', ({ from, to, round }) => {
-    const result = new Float32Array((to - from) * 5);
+    const result = new Float32Array((to - from) * channels);
     for (let i = from; i < to; i++) {
       const [nx, ny, nz] = [normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]];
       const [px, py, pz] = [spots[i * 3] + nx * 0.004, spots[i * 3 + 1] + ny * 0.004, spots[i * 3 + 2] + nz * 0.004];
@@ -246,7 +267,7 @@ if (!isMainThread) {
       const r2 = (i * 0.569840291 + round * 0.17) % 1;
       if (round === 0) direct(px, py, pz, nx, ny, nz, r1, r2, out);
       else gather(px, py, pz, nx, ny, nz, r1, r2, out);
-      result.set(out, (i - from) * 5);
+      result.set(out, (i - from) * channels);
     }
     parentPort.postMessage({ from, result }, [result.buffer]);
   });
@@ -255,17 +276,19 @@ if (!isMainThread) {
 // ---------------------------------------------------------------- reading the room, and writing the result
 
 // Runs in the page. Returns plain numbers: every triangle, and every spot that needs light.
-/* global THREE, engineRoom, shutdown, pistons, RING, CRYSTAL */
-function readRoom() {
+/* global THREE, engineRoom, shutdown, pistons, cargoBay, bay, RING, CRYSTAL, ROOM, SPACE_WINDOW */
+function readRoom(name) {
   const pack = (values) => {
     const bytes = new Uint8Array(new Float32Array(values).buffer);
     let text = '';
     for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768));
     return btoa(text);
   };
-  pistons.setRise(1);
-  engineRoom.group.updateMatrixWorld(true);
-  const middle = engineRoom.group.position;
+  const isRing = name === 'ring';
+  if (isRing) pistons.setRise(1);
+  const group = isRing ? engineRoom.group : cargoBay;
+  group.updateMatrixWorld(true);
+  const middle = group.position;
   const point = new THREE.Vector3();
   const readMesh = (mesh) => {
     const { position, normal, spot } = mesh.geometry.attributes;
@@ -276,21 +299,45 @@ function readRoom() {
     }
     return { places: pack(places), normals: pack(normals), index: pack(Array.from(mesh.geometry.index.array)), spots: spot ? pack(Array.from(spot.array)) : '' };
   };
-  const { shell, still, charts, lights } = engineRoom.ring;
+  const { shell, still, charts, lights } = isRing ? engineRoom.ring : bay.baking;
   const ends = (matrix, length) => {
     const [from, to] = [-1, 1].map((end) => new THREE.Vector3(end * length / 2, 0, 0).applyMatrix4(matrix).toArray());
     return { from, to, out: new THREE.Vector3(0, 0, 1).transformDirection(matrix).toArray() };
   };
-  return {
+  const tubes = (power, into) => lights.lamps.map((matrix) => ({ kind: 'tube', power, into, ...ends(matrix, lights.lampLength) }));
+  const read = {
     shell: shell.map(readMesh),
-    parts: { ring: readMesh(still), shutdown: readMesh(shutdown.still), pistons: readMesh(pistons.still) },
     charts: charts.map(({ corner, right, up, normal, ...area }) => ({
       ...area, corner: corner.toArray(), right: right.toArray(), up: up.toArray(), normal: normal.toArray(),
     })),
-    lamps: lights.lamps.map((matrix) => ends(matrix, lights.lampLength)),
-    strips: lights.strips.map((matrix) => ends(matrix, lights.stripLength)),
-    crystal: CRYSTAL.y,
-    outside: RING.radius / Math.cos(Math.PI / RING.sides) + 0.03,
+  };
+  if (isRing) {
+    // Channels: lamps, crystal and strips, then the first two again with the Pistons console in the way.
+    const all = [0, 1, 2, 3, 4];
+    return {
+      ...read,
+      channels: 5,
+      parts: { ring: readMesh(still), shutdown: readMesh(shutdown.still), pistons: readMesh(pistons.still) },
+      blocks: { shell: all, ring: all, shutdown: all, pistons: [3, 4] },
+      lights: [
+        ...tubes(2.3, [0, 3]),
+        { kind: 'crystal', power: 11, into: [1, 4], y: CRYSTAL.y },
+        ...lights.strips.map((matrix) => ({ kind: 'strip', power: 0.09, into: [2], ...ends(matrix, lights.stripLength) })),
+      ],
+      outside: RING.radius / Math.cos(Math.PI / RING.sides) + 0.03,
+    };
+  }
+  // Channels: the lamps with the furniture of Crates, Power and Scanner, then the planet through the window.
+  const all = [0, 1, 2, 3];
+  return {
+    ...read,
+    channels: 4,
+    parts: Object.fromEntries(Object.entries(bay.sets).map(([part, mesh]) => [part, readMesh(mesh)])),
+    blocks: { shell: all, structure: all, clutter: [0, 2], cargo: [0], power: [1], scanner: [2] },
+    lights: [
+      ...tubes(3.4, [0, 1, 2]),
+      { kind: 'window', power: 5, into: [3], x: -ROOM.x - 0.2, ...SPACE_WINDOW },
+    ],
   };
 }
 
@@ -313,7 +360,7 @@ const blots = makeNoise(1);
 const runs = makeNoise(2);
 const clamp = (value) => Math.min(1, Math.max(0, value));
 
-function dirtAt([x, y, z], [, up]) {
+function ringDirt([x, y, z], [, up]) {
   if (Math.abs(up) > 0.5) {
     const out = Math.hypot(x, z);
     // People have kept a path around the ring a little cleaner.
@@ -326,15 +373,37 @@ function dirtAt([x, y, z], [, up]) {
   return (1 - 0.5 * low) * (1 - 0.45 * run) * (1 - 0.35 * clamp((blots(along * 0.8 + 40, y * 0.8) - 0.45) * 3));
 }
 
+function bayDirt([x, y, z], [side, up]) {
+  if (up > 0.5) {
+    // Worst along the walls, and a cleaner path from the middle to the door.
+    const out = Math.max(Math.abs(x) - 3.6, Math.abs(z) - 3.1);
+    return 1 - 0.5 * clamp((blots(x * 0.9 + 20, z * 0.9) - 0.4) * 2.6) * clamp(0.5 + out * 0.6 + 0.5) - 0.3 * clamp(out / 0.9);
+  }
+  if (up < -0.5) return 1 - 0.45 * clamp((blots(x * 0.8 + 60, z * 0.8) - 0.42) * 3);
+  const along = Math.abs(side) > 0.5 ? z + 30 * Math.sign(side) : x + 70;
+  const low = clamp(1 - y / 1) * (0.35 + 0.65 * blots(along * 1.6, y * 1.2));
+  const run = clamp((runs(along * 5, y * 0.35) - 0.5) * 3) * clamp((y - 0.4) / 1.6);
+  return (1 - 0.5 * low) * (1 - 0.42 * run) * (1 - 0.32 * clamp((blots(along * 0.8 + 40, y * 0.8) - 0.45) * 3));
+}
+
+const ROOMS = {
+  ring: { address: '?room=engine', file: 'baked-light.js', name: 'BAKED_LIGHT', kept: 3, dirtAt: ringDirt },
+  bay: { address: '', file: 'baked-bay.js', name: 'BAKED_BAY', kept: 4, dirtAt: bayDirt },
+};
+
 async function main() {
+  const roomName = process.argv[2];
+  if (!ROOMS[roomName]) throw new Error(`Say which room: ${Object.keys(ROOMS).join(' or ')}`);
+  const { address, file, name: resultName, kept, dirtAt } = ROOMS[roomName];
   const { chromium } = require('playwright');
   const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const page = await browser.newPage({ viewport: { width: 320, height: 200 } });
   page.on('pageerror', (error) => console.error(error));
-  await page.goto(`file://${path.join(ROOT, 'index.html')}?room=engine`);
-  await page.waitForFunction('typeof engineRoom !== "undefined" && engineRoom.ring', null, { polling: 500 });
+  await page.goto(`file://${path.join(ROOT, 'index.html')}${address}`);
+  await page.waitForFunction('typeof engineRoom !== "undefined" && engineRoom.ring && bay.baking', null, { polling: 500 });
   await page.evaluate('renderer.setAnimationLoop(null)');
-  const room = await page.evaluate(readRoom);
+  const room = await page.evaluate(readRoom, roomName);
+  const { channels } = room;
   const numbers = (text) => new Float32Array(Uint8Array.from(Buffer.from(text, 'base64')).buffer);
   const readMesh = (mesh) => Object.fromEntries(Object.entries(mesh).map(([name, text]) => [name, numbers(text)]));
   const shell = room.shell.map(readMesh);
@@ -350,7 +419,7 @@ async function main() {
       for (let i = 0; i < width; i++) {
         const [u, v] = [i / (width - 1), j / (height - 1)];
         const place = corner.map((value, k) => value + right[k] * u + up[k] * v);
-        if (Math.abs(normal[1]) > 0.5 && Math.abs(place[2]) < 6 && width === 512 && Math.hypot(place[0], place[2]) > room.outside) continue;
+        if (room.outside && Math.abs(normal[1]) > 0.5 && width === 512 && Math.hypot(place[0], place[2]) > room.outside) continue;
         spots.push(...place);
         normals.push(...normal);
         pixelSpots[(y + j) * 1024 + x + i] = spots.length / 3;
@@ -366,42 +435,44 @@ async function main() {
   });
   const count = spots.length / 3;
 
-  const triangles = [];
-  const shellSpots = [];
-  const pistonTriangles = [];
-  const partSpots = [];
+  const shellGroup = { triangles: [], shellSpots: [], albedo: 0.42, blocks: room.blocks.shell };
   for (const { places, index, spots: at } of shell) {
     for (const i of index) {
-      triangles.push(places[i * 3], places[i * 3 + 1], places[i * 3 + 2]);
-      shellSpots.push(at[i * 2], at[i * 2 + 1]);
+      shellGroup.triangles.push(places[i * 3], places[i * 3 + 1], places[i * 3 + 2]);
+      shellGroup.shellSpots.push(at[i * 2], at[i * 2 + 1]);
     }
   }
-  const shellTriangles = triangles.length / 9;
-  parts.forEach(({ places, index }, k) => {
-    const list = names[k] === 'pistons' ? pistonTriangles : triangles;
+  const groups = [shellGroup, ...parts.map(({ places, index }, k) => {
+    const group = { triangles: [], partSpots: [], albedo: 0.25, blocks: room.blocks[names[k]] };
     for (const i of index) {
-      list.push(places[i * 3], places[i * 3 + 1], places[i * 3 + 2]);
-      if (list === triangles) partSpots.push(starts[k] + i);
+      group.triangles.push(places[i * 3], places[i * 3 + 1], places[i * 3 + 2]);
+      group.partSpots.push(starts[k] + i);
     }
-  });
-  console.log(`${pixels} pixels, ${count - pixels} corners, ${triangles.length / 9} triangles`);
+    return group;
+  })];
+  console.log(`${pixels} pixels, ${count - pixels} corners, ${groups.reduce((sum, group) => sum + group.triangles.length / 9, 0)} triangles`);
 
   const shared = (values, Type) => {
     const array = new Type(new SharedArrayBuffer(values.length * Type.BYTES_PER_ELEMENT));
     array.set(values);
     return array;
   };
-  const stored = new Float32Array(new SharedArrayBuffer(count * 5 * 4)); // light that arrives, from all rounds together
+  const stored = new Float32Array(new SharedArrayBuffer(count * channels * 4)); // light that arrives, from all rounds together
   const scene = {
-    triangles: shared(triangles, Float32Array), pistonTriangles: shared(pistonTriangles, Float32Array),
-    shellSpots: shared(shellSpots, Float32Array), partSpots: shared(partSpots, Uint32Array), pixelSpots: shared(pixelSpots, Uint32Array),
+    channels,
+    lights: room.lights,
+    groups: groups.map((group) => ({
+      ...group,
+      triangles: shared(group.triangles, Float32Array),
+      ...(group.shellSpots && { shellSpots: shared(group.shellSpots, Float32Array) }),
+      ...(group.partSpots && { partSpots: shared(group.partSpots, Uint32Array) }),
+    })),
+    pixelSpots: shared(pixelSpots, Uint32Array),
     spots: shared(spots, Float32Array), normals: shared(normals, Float32Array), stored: stored.buffer,
-    lamps: room.lamps, strips: room.strips, crystal: room.crystal, shellTriangles,
-    albedo: { shell: 0.42, parts: 0.25 },
   };
   const workers = Array.from({ length: os.availableParallelism() }, () => new Worker(__filename, { workerData: { scene } }));
   const runRound = (round) => new Promise((resolve, reject) => {
-    const results = new Float32Array(count * 5);
+    const results = new Float32Array(count * channels);
     let next = 0;
     let done = 0;
     for (const worker of workers) {
@@ -414,8 +485,8 @@ async function main() {
       worker.removeAllListeners('message');
       worker.on('error', reject);
       worker.on('message', ({ from, result }) => {
-        results.set(result, from * 5);
-        done += result.length / 5;
+        results.set(result, from * channels);
+        done += result.length / channels;
         if (done === count) resolve(results);
         else send();
       });
@@ -432,22 +503,22 @@ async function main() {
           for (let i = 0; i < width; i++) {
             const spot = pixelSpots[(y + j) * 1024 + x + i] - 1;
             if (spot < 0) continue;
-            for (let c = 0; c < 5; c++) {
-              const own = before[spot * 5 + c];
+            for (let c = 0; c < channels; c++) {
+              const own = before[spot * channels + c];
               let [sum, weight] = [own, 1];
               for (let dj = -2; dj <= 2; dj++) {
                 for (let di = -2; di <= 2; di++) {
                   if ((!di && !dj) || i + di < 0 || i + di >= width || j + dj < 0 || j + dj >= height) continue;
                   const other = pixelSpots[(y + j + dj) * 1024 + x + i + di] - 1;
                   if (other < 0) continue;
-                  const value = before[other * 5 + c];
+                  const value = before[other * channels + c];
                   const apart = (value - own) / (0.35 * own + 0.02);
                   const w = Math.exp(-(di * di + dj * dj) / 4 - apart * apart);
                   sum += value * w;
                   weight += w;
                 }
               }
-              values[spot * 5 + c] = sum / weight;
+              values[spot * channels + c] = sum / weight;
             }
           }
         }
@@ -455,7 +526,7 @@ async function main() {
     }
   };
 
-  const total = new Float32Array(count * 5);
+  const total = new Float32Array(count * channels);
   for (let round = 0; round <= BOUNCES; round++) {
     const results = await runRound(round);
     smoothCharts(results, round ? 3 : 2);
@@ -469,15 +540,16 @@ async function main() {
   const RANGE = 2;                   // BAKED_RANGE in industrial.js
   const store = (value) => Math.round(255 * Math.sqrt(clamp(value / RANGE)));
   const picture = new Uint8Array(1024 * 4096);
-  let brightest = [0, 0, 0];
+  let brightest = new Array(channels).fill(0);
   for (let pixel = 0; pixel < pixelSpots.length; pixel++) {
     const spot = pixelSpots[pixel] - 1;
     if (spot < 0) continue;
     const dirt = dirtAt(spots.slice(spot * 3, spot * 3 + 3), normals.slice(spot * 3, spot * 3 + 3));
-    const light = [0, 1, 2, 3, 4].map((c) => total[spot * 5 + c]);
+    const light = brightest.map((_, c) => total[spot * channels + c]);
     brightest = brightest.map((value, c) => Math.max(value, light[c]));
-    for (let c = 0; c < 3; c++) picture[c * 1048576 + pixel] = store(light[c] * dirt);
-    picture[3 * 1048576 + pixel] = Math.round(255 * Math.sqrt(clamp((light[3] + light[4] + 0.01) / (light[0] + light[1] + 0.01))));
+    for (let c = 0; c < kept; c++) picture[c * 1048576 + pixel] = store(light[c] * dirt);
+    // The ring keeps how much light the Pistons console leaves.
+    if (roomName === 'ring') picture[3 * 1048576 + pixel] = Math.round(255 * Math.sqrt(clamp((light[3] + light[4] + 0.01) / (light[0] + light[1] + 0.01))));
   }
   // Carries the colours at the edge of a chart outwards, so that nothing dark leaks in from outside.
   for (let pass = 0; pass < 6; pass++) {
@@ -490,7 +562,7 @@ async function main() {
       pixelSpots[pixel] = known[from];
     }
   }
-  console.log(`Brightest: lamps ${brightest[0].toFixed(2)}, crystal ${brightest[1].toFixed(2)}, strips ${brightest[2].toFixed(2)}`);
+  console.log(`Brightest in each channel: ${brightest.map((value) => value.toFixed(2)).join(', ')}`);
 
   const atlas = await page.evaluate((text) => {
     const canvas = document.createElement('canvas');
@@ -510,13 +582,13 @@ async function main() {
 
   const corners = names.map((name, k) => {
     const size = parts[k].places.length / 3;
-    const bytes = new Uint8Array(size * 3);
-    for (let i = 0; i < size; i++) for (let c = 0; c < 3; c++) bytes[i * 3 + c] = store(total[(starts[k] + i) * 5 + c]);
+    const bytes = new Uint8Array(size * kept);
+    for (let i = 0; i < size; i++) for (let c = 0; c < kept; c++) bytes[i * kept + c] = store(total[(starts[k] + i) * channels + c]);
     return `    ${name}: '${Buffer.from(bytes).toString('base64')}',\n`;
   });
-  fs.writeFileSync(path.join(ROOT, 'baked-light.js'),
-    `'use strict';\n// Made by tools/bake-light.js: the light on the walls, floor and ceiling as a picture, and on the corners of all other parts.\nconst BAKED_LIGHT = {\n  atlas: '${atlas}',\n  parts: {\n${corners.join('')}  },\n};\n`);
-  console.log('Wrote baked-light.js');
+  fs.writeFileSync(path.join(ROOT, file),
+    `'use strict';\n// Made by tools/bake-light.js: the light on the walls, floor and ceiling as a picture, and on the corners of all other parts.\nconst ${resultName} = {\n  atlas: '${atlas}',\n  parts: {\n${corners.join('')}  },\n};\n`);
+  console.log(`Wrote ${file}`);
 }
 
 if (isMainThread) {

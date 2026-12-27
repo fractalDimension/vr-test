@@ -73,11 +73,12 @@ The start menu shows the version, set in one place: `#version` in `index.html`. 
 - `index.html` and `style.css`: the start menu
 - `puzzles.js`: makes the puzzles
 - `engine.js`: the engine room and its puzzles
-- `industrial.js`: the engine room's worn metal: its textures, material and shapes
-- `baked-light.js`: its light and soft shadows, worked out ahead of time by `tools/bake-light.js`. Run that again after changing the shape of the room, a console body or a lamp (about ten minutes):
+- `industrial.js`: the worn metal of both rooms: its textures, material and shapes
+- `cargo-bay.js`: what the cargo bay is built from; `game.js` keeps plain, unseen boxes in the same places to walk into and point at
+- `baked-light.js` and `baked-bay.js`: the light and soft shadows of the engine room and the cargo bay, worked out ahead of time by `tools/bake-light.js`. Run that again after changing the shape of a room, its furniture or a lamp (up to ten minutes), with `ring` for the engine room or `bay` for the cargo bay:
 
   ```
-  npm install --no-save playwright && node tools/bake-light.js
+  npm install --no-save playwright && node tools/bake-light.js bay
   ```
 
 - `game.js`: the rest of the game; speeds and sizes are at the top
