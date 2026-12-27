@@ -55,6 +55,7 @@ const FALL = {
   line: 0.09, header: 0.09,          // from the bottom of the screen to the line, and from the top to where they appear
   most: 48,                          // drawn at once on one screen
 };
+const RESUME_DELAY = 0.4;            // seconds between the end of a pause and the count in
 const LOOK_AHEAD = 0.25;             // seconds of sound planned in advance, so a slow frame cannot delay a beat
 const LONGEST_LAG = 0.15;            // seconds of delay that the game makes up for
 
@@ -867,6 +868,7 @@ const pulse = {
   volume: 1,
   planned: 0,                        // the next beat that has no sound yet
   offset: null,                      // audio clock minus our clock
+  tones: new Set(),                  // sounds that are playing or planned
   now: () => performance.now() / 1000,
   timeOf(beat) { return this.origin + beat * this.secondsPerBeat; },
   beatAt(time) { return (time - this.origin) / this.secondsPerBeat; },
@@ -912,6 +914,19 @@ const pulse = {
     tone.connect(gain).connect(audio.destination);
     tone.start(start);
     tone.stop(start + length);
+    this.tones.add(tone);
+    tone.onended = () => this.tones.delete(tone);
+  },
+
+  silence() {
+    for (const tone of this.tones) tone.stop();
+    this.tones.clear();
+  },
+
+  // Moves the beat, so that this one falls at the given time.
+  moveTo(beat, time) {
+    this.origin = time - beat * this.secondsPerBeat;
+    this.planned = Math.ceil(this.beatAt(this.now()));
   },
 };
 
@@ -928,6 +943,7 @@ function keyPictures() {
 // left one is its mirror image. The order from left to right is the real one too: grip, B, A and trigger.
 const PARTS = ['grip', 'upper', 'lower', 'trigger'];
 const PART_COLORS = { grip: '#b79bff', upper: '#ffd166', lower: '#6fe3ff', trigger: '#ff8fc7' };
+// 'stick' stands for pushing the stick in, which no puzzle uses.
 const partOf = (name) => ({ A: 'lower', X: 'lower', B: 'upper', Y: 'upper' }[name] || name);
 
 // The small picture that falls: a whole controller, on a 100 by 100 square, with one part lit up
@@ -939,6 +955,7 @@ const ICON = {
   grip: 'M12 71Q12 66 17 66H24Q29 66 31 71L36 88Q37 95 30 95H20Q12 95 12 87Z',
   gripLit: 'M2 66Q2 58 10 58H24Q33 58 35 66L42 88Q44 98 34 98H12Q2 98 2 88Z',
   upper: [39, 42], lower: [55, 66], stick: [70, 42],
+  press: 'M-4 -11H4V0H11L0 12L-11 0H-4Z',  // an arrow down, for pushing the stick in
 };
 
 function drawControllerIcon(ctx, name, hand, x, y, size) {
@@ -967,6 +984,12 @@ function drawControllerIcon(ctx, name, hand, x, y, size) {
   else {
     dot('#1a1a1a', ICON[lit], 21);
     dot('#ffffff', ICON[lit], 18);
+    if (lit === 'stick') {
+      ctx.translate(...ICON.stick);
+      fill('#0d1826', ICON.press);
+      ctx.restore();
+      return;
+    }
     // The letter is on the real button too. It must not be mirrored.
     ctx.translate(...ICON[lit]);
     ctx.scale(hand ? 1 : -1, 1);
@@ -1086,6 +1109,7 @@ const rhythmPuzzle = {
   startButton: null,
   countFrom: 0,                      // beats on which the parts of this attempt start
   playFrom: 0,
+  goAt: 0,                           // the beat on which the count in ends: later than playFrom after a pause
   resumeAt: 0,                       // the beat on which the next attempt starts by itself
   plan: [],                          // sounds still to come
   judge: null,
@@ -1186,14 +1210,36 @@ const rhythmPuzzle = {
   // Plans a whole attempt. The first symbols are already falling while four beats are counted in.
   start(beat) {
     for (const code of this.keyLanes.flat()) keys.delete(code); // stop walking with keys that now play
+    this.playFrom = beat + 4;
+    this.judge = createJudge(this.current.notes, pulse.secondsPerBeat, this.rhythm.window);
+    this.countIn(beat);
+  },
+
+  countIn(beat) {
     this.state = 'count';
     this.countFrom = beat;
-    this.playFrom = beat + 4;
+    this.goAt = beat + 4;
     this.held = null;
-    this.judge = createJudge(this.current.notes, pulse.secondsPerBeat, this.rhythm.window);
     this.plan = [0, 1, 2, 3].map((i) => (
       { time: pulse.timeOf(beat + i), from: i === 3 ? 1320 : 880, length: 0.06, volume: 0.12 }
     ));
+  },
+
+  // Picks up after a pause that began at pausedAt. An attempt goes back to the start of the beat that
+  // was interrupted, or of the bar that was being held, and is counted in again.
+  resume(time, pausedAt) {
+    const beat = pulse.beatAt(pausedAt);
+    if (!['count', 'play'].includes(this.state)) {
+      pulse.moveTo(beat, time);
+      return;
+    }
+    const { notes, next, holding } = this.judge;
+    const due = holding || notes[next];
+    const from = Math.max(0, Math.floor(Math.min(beat - this.playFrom, due ? due.beat : Infinity)));
+    this.judge.rewind(from);
+    const goAt = this.playFrom + from;
+    pulse.moveTo(goAt - 4, time + RESUME_DELAY);
+    this.countIn(goAt - 4);
   },
 
   flash(button, color, length = 0.25) {
@@ -1216,7 +1262,8 @@ const rhythmPuzzle = {
       const sincePlay = time - pulse.timeOf(this.playFrom);
       this.learnLag(panelIndex, index, sincePlay, kind);
       if (this.state === 'missed') return;
-      const result = this.judge.press(panelIndex, index, sincePlay - this.lag[kind]);
+      // Fidgeting during the count in does no harm.
+      const result = this.state === 'count' ? 'ignored' : this.judge.press(panelIndex, index, sincePlay - this.lag[kind]);
       if (result === 'miss') {
         this.flash(button, [4, 0.4, 0.3], 0.5);
         this.miss();
@@ -1269,9 +1316,11 @@ const rhythmPuzzle = {
 
   update(time, near) {
     const beat = pulse.beatAt(time);
-    // Walking off stops everything but your turn, where it simply counts as a mistake.
+    // Walking off stops everything but your turn, where it simply counts as a mistake. A count in
+    // after a pause is part of your turn.
+    if (!near && this.state === 'count' && this.goAt > this.playFrom) this.miss();
     if (!near && ['count', 'cleared'].includes(this.state)) this.stop();
-    if (this.state === 'count' && beat >= this.playFrom - 0.5) this.state = 'play';
+    if (this.state === 'count' && beat >= this.goAt - 0.5) this.state = 'play';
     if (this.state === 'play') {
       const kind = this.held ? this.held.kind : this.lastKind;
       // Leave room for a press that is still on its way.
@@ -1332,7 +1381,7 @@ const rhythmPuzzle = {
 // Stages use one hand or both, and a panel that is not in use stays dark.
 const shutdown = {
   __proto__: rhythmPuzzle,
-  hint: 'Click the blue button, then press the keys on the line · R stops · N new game · Esc menu',
+  hint: 'Click the blue button, then press the keys on the line · R stops · N new game · P pause · Esc menu',
   keyLanes: KEY_LANES,
   handLanes: HAND_LANES,
   buttons: [],                       // of both panels
@@ -1600,7 +1649,7 @@ const PISTON_BUTTONS = [['trigger', 'grip'], ['grip', 'trigger']];
 
 const pistons = {
   __proto__: rhythmPuzzle,
-  hint: 'Click the blue button, then press each key as its piston reaches the ring · R stops · N new game · Esc menu',
+  hint: 'Click the blue button, then press each key as its piston reaches the ring · R stops · N new game · P pause · Esc menu',
   keyLanes: PISTON_KEYS,
   handLanes: PISTON_BUTTONS,
   hatch: 0,                          // which one it rises from
@@ -1713,6 +1762,8 @@ const pistons = {
     const missed = this.state === 'missed';
     const at = (missed ? this.stoppedAt : beat) - this.playFrom;
     const wrong = missed ? this.judge.notes[this.judge.next] : null;
+    // After a pause, those from before it do not come up again.
+    const strokes = moving ? this.current.strokes.filter((stroke) => stroke.beat >= this.goAt - this.playFrom) : [];
     const color = new THREE.Color();
     const matrix = new THREE.Matrix4();
     const pictures = (this.inVr ? HAND_LANES : KEY_LANES).flat();
@@ -1727,7 +1778,7 @@ const pistons = {
       const live = this.takes(button) && this.state !== 'done';
       // One that was missed stays where it should have been hit.
       const isWrong = Boolean(wrong) && wrong.panel * 2 + wrong.button === i;
-      const { height, double } = moving && live ? pistonAt(this.current.strokes, i, isWrong ? Math.min(at, wrong.beat) : at) : { height: 0, double: false };
+      const { height, double } = moving && live ? pistonAt(strokes, i, isWrong ? Math.min(at, wrong.beat) : at) : { height: 0, double: false };
       const x = this.pistonX(i);
       const name = (this.inVr ? this.handLanes : this.keyLanes)[button.panelIndex][button.index];
       const lane = this.inVr ? PART_COLORS[partOf(name)] : LANE_COLORS[i];
@@ -2015,6 +2066,17 @@ const engineRoom = {
 
   releaseKey(code, time) { this.puzzle.release(code, time); },
   releaseController(handedness, name, time) { this.puzzle.release(`${handedness === 'left' ? 0 : 1} ${name}`, time); },
+
+  // ---- pausing. Nothing is updated during a pause.
+
+  pause() {
+    pulse.silence();
+    this.puzzle.held = null;         // letting go of a bar during a pause is no mistake
+  },
+
+  resume(time, pausedAt) {
+    this.puzzle.resume(time, pausedAt);
+  },
 
   isNear() {
     const head = headPosition(new THREE.Vector3());

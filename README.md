@@ -27,6 +27,8 @@ The room is a ring around a floating crystal, held in a force field and fed by t
 
 A mistake restarts the stage, or on hard the whole puzzle, but never the puzzles before it. Each finished stage cuts off some of the tendrils, until the crystal goes dark after the last one. While a puzzle runs, its buttons and keys do nothing else. Walk away, or press R on a laptop, to stop.
 
+Pausing freezes everything. In the engine room, a stage that was being played goes back to the start of the beat that was interrupted, and four beats are counted in before it goes on. Esc opens the menu without pausing, which stops the puzzle, unless the game is already paused.
+
 The game learns how late your presses arrive, up to 0.15 seconds, and makes up for it.
 
 Add `?shipment=1234` to the address to replay the puzzle with that number, shown in the corner of the screen. Add `?puzzle=cargo`, `power` or `scanner` to choose the type, `?difficulty=easy`, `medium` or `hard`, and `?room=engine` to start in the engine room, or `?room=pistons` at its second puzzle. Join several with `&`.
@@ -58,6 +60,7 @@ The picture in the headset is drawn at 1.2 times the browser's own size, to be s
 | Start the shutdown | Click the blue button, or Enter | Point and pull the trigger |
 | Throw | Right-click or F | Let go while swinging |
 | Open the solved door | Click the button beside it | Point at the button and pull the trigger |
+| Pause, and go on | P | Push either stick in |
 | Put everything back | R | A |
 | New puzzle | N | Hold B or Y for a second |
 

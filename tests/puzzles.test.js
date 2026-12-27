@@ -190,6 +190,23 @@ for (const [level, stages] of Object.entries(PISTONS)) {
   });
 }
 
+test('after a pause the judge goes back to a beat', () => {
+  const notes = [
+    { beat: 0, panel: 0, button: 1, length: 0 }, { beat: 1, panel: 0, button: 2, length: 2 }, { beat: 4, panel: 1, button: 2, length: 0 },
+  ];
+  const judge = createJudge(notes, 0.5, 0.1);
+  judge.press(0, 1, 0);
+  judge.press(0, 2, 0.5);
+  judge.rewind(1);
+  assert.ok(!judge.holding && judge.next === 1, 'the bar has to be held again');
+  judge.press(0, 2, 0.5);
+  judge.release(1.5);
+  judge.rewind(3);
+  assert.strictEqual(judge.next, 2, 'what came before is not played again');
+  assert.strictEqual(judge.press(1, 2, 2), 'hit');
+  assert.ok(judge.done);
+});
+
 test('the judge catches every kind of mistake', () => {
   const notes = [
     { beat: 0, panel: 0, button: 1, length: 0 }, { beat: 1, panel: 0, button: 2, length: 1 }, { beat: 3, panel: 1, button: 2, length: 0 },
