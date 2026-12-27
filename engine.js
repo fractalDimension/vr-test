@@ -1,7 +1,7 @@
 'use strict';
 /* global THREE, game, WALL, DOOR, BUTTON_REACH, COLORS, scene, raycaster, renderer, keys, audio, createDoor, setDoor,
    updateDoor, findDoorButton, headPosition, drawBoxes, addPanel, camera, createTexture, createRandom, font, playTones,
-   createShutdownPuzzle, createPistonsPuzzle, pistonAt, PISTON_RISE, createJudge, hint */
+   createShutdownPuzzle, createPistonsPuzzle, industrial, Parts, createStationMaterial, ATLAS, pistonAt, PISTON_RISE, createJudge, hint */
 
 // The engine room: a circular walkway, called the Ring, around a floating crystal that powers the
 // station. The consoles stand around the crystal. Its puzzles all follow one beat. Loaded before game.js, which calls
@@ -133,36 +133,61 @@ function createKeyTexture(tiles) {
 
 // ---------------------------------------------------------------- the room
 
-// Walls, floor and ceiling in one piece, with the glow of the crystal painted into the corners'
-// colours, so that it costs nothing to light.
+// Colours of the parts. They are muted, and none of them glow, so that nothing looks like part of a puzzle.
+const PAINT = {
+  frame: 0x5c5a57, dark: 0x35343a, case: 0x626a66, pale: 0x9a958c, steel: 0x86868a, rail: 0x7d7468,
+  copper: 0x8f5f45, pipe: 0x6b7478, rubber: 0x18171a, black: 0x1d1c21, wire: 0x4a2b28,
+};
+const LAMP_SIDES = [1, 5, 7, 9, 11, 13, 15];
+const BROKEN_LAMP = 3;
+const LAMP = { length: 1.1, out: 1.02, y: 3.44 }; // out is from the wall
+
+// The place of something that faces outwards, at an angle around the crystal.
+function placeAround(angle, out, y = 0) {
+  return new THREE.Matrix4().makeRotationY(-angle).setPosition(-Math.sin(angle) * out, y, Math.cos(angle) * out);
+}
+const at = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z);
+const lying = (x, y, z) => new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(x, y, z);  // a cylinder that points along z
+const sideways = (x, y, z) => new THREE.Matrix4().makeRotationZ(Math.PI / 2).setPosition(x, y, z); // and one along x
+
+// Walls, floor and ceiling. Every flat piece has its own area, called a chart, in the picture with the baked light.
 function createRingShell(openings) {
-  const positions = [];
-  const colors = [];
-  const uvs = [];
-  const point = new THREE.Vector3();
+  const charts = [];
+  const plates = new Parts();
+  const floor = new Parts();
+  const spots = { plates: [], floor: [] };
+  const white = new THREE.Color(1, 1, 1);
   const half = RING.radius * Math.tan(RING_STEP / 2);
 
+  // corner, right and up are where the area lies in the room.
+  const addChart = (x, y, width, height, corner, right, up) => {
+    const chart = { x, y, width, height, corner, right, up, normal: right.clone().cross(up).normalize() };
+    charts.push(chart);
+    return chart;
+  };
   // Corners go anticlockwise, seen from the side that shows.
-  const addQuad = (matrix, corners, shades) => {
-    const flat = Math.abs(corners[0][1] - corners[2][1]) < 1e-6;
-    const sideways = Math.abs(corners[0][0] - corners[2][0]) < 1e-6;
-    for (const i of [0, 1, 2, 0, 2, 3]) {
-      const [x, y, z] = corners[i];
-      point.set(x, y, z).applyMatrix4(matrix);
-      positions.push(point.x, point.y, point.z);
-      const shade = new THREE.Color(shades[i] || shades[0]);
-      colors.push(shade.r, shade.g, shade.b);
-      if (flat) uvs.push(point.x, point.z);
-      else uvs.push(sideways ? z : x, y);
-    }
+  const addFace = (name, chart, corners, textureAt) => {
+    const parts = name === 'floor' ? floor : plates;
+    const list = corners.map((corner) => {
+      const inside = corner.clone().sub(chart.corner);
+      const [u, v] = [chart.right, chart.up].map((side) => inside.dot(side) / side.lengthSq());
+      // From the middle of the first pixel to the middle of the last, so that neighbours never leak in.
+      spots[name].push((chart.x + 0.5 + u * (chart.width - 1)) / ATLAS, (chart.y + 0.5 + v * (chart.height - 1)) / ATLAS);
+      return parts.corner(corner, chart.normal, ...textureAt(corner, u, v), white);
+    });
+    for (let i = 2; i < list.length; i++) parts.index.push(list[0], list[i - 1], list[i]);
   };
 
-  const wall = 0xb39c92;
-  const inside = 0x9a8886;
   for (let side = 0; side < RING.sides; side++) {
     const matrix = sideMatrix(side);
+    const spot = (x, y, z = 0) => new THREE.Vector3(x, y, z).applyMatrix4(matrix);
+    const chartFrom = (x, y, width, height, a, b, d) => addChart(x, y, width, height, a, b.clone().sub(a), d.clone().sub(a));
+    const wall = chartFrom((side % 8) * 128, 512 + Math.floor(side / 8) * 192, 128, 192, spot(-half, 0), spot(half, 0), spot(-half, RING.height));
+    // One plate is as wide as a side, so its joints fall behind the ribs.
     const addWall = (x1, x2, y1, y2) => {
-      if (x2 > x1 && y2 > y1) addQuad(matrix, [[x1, y1, 0], [x2, y1, 0], [x2, y2, 0], [x1, y2, 0]], [wall]);
+      if (x2 > x1 && y2 > y1) {
+        addFace('plates', wall, [spot(x1, y1), spot(x2, y1), spot(x2, y2), spot(x1, y2)], (_, u, v) => [u + side * 0.5, v * RING.height / 2 + (side % 4) * 0.5]);
+      }
     };
     const opening = openings[side];
     if (opening) {
@@ -173,55 +198,39 @@ function createRingShell(openings) {
       addWall(x2, half, 0, RING.height);
       addWall(x1, x2, height, RING.height);
       if (depth) {
-        addQuad(matrix, [[x1, 0, -depth], [x2, 0, -depth], [x2, height, -depth], [x1, height, -depth]], [inside]);
-        addQuad(matrix, [[x1, 0, 0], [x1, 0, -depth], [x1, height, -depth], [x1, height, 0]], [inside]);
-        addQuad(matrix, [[x2, 0, -depth], [x2, 0, 0], [x2, height, 0], [x2, height, -depth]], [inside]);
-        addQuad(matrix, [[x1, 0, 0], [x2, 0, 0], [x2, 0, -depth], [x1, 0, -depth]], [inside]);
-        addQuad(matrix, [[x1, height, -depth], [x2, height, -depth], [x2, height, 0], [x1, height, 0]], [inside]);
+        [
+          [spot(x1, 0, -depth), spot(x2, 0, -depth), spot(x2, height, -depth), spot(x1, height, -depth)],
+          [spot(x1, 0, 0), spot(x1, 0, -depth), spot(x1, height, -depth), spot(x1, height, 0)],
+          [spot(x2, 0, -depth), spot(x2, 0, 0), spot(x2, height, 0), spot(x2, height, -depth)],
+          [spot(x1, 0, 0), spot(x2, 0, 0), spot(x2, 0, -depth), spot(x1, 0, -depth)],
+          [spot(x1, height, -depth), spot(x2, height, -depth), spot(x2, height, 0), spot(x1, height, 0)],
+        ].forEach((corners, i) => {
+          const chart = chartFrom(i * 128, 896, 128, 128, corners[0], corners[1], corners[3]);
+          addFace(i === 3 ? 'floor' : 'plates', chart, corners, (_, u, v) => [u * chart.right.length() / 2, v * chart.up.length() / 2]);
+        });
       }
     } else {
       addWall(-half, half, 0, RING.height);
     }
-    // Floor and ceiling, in two steps from the wall to the crystal.
-    const steps = [[RING.radius, 0x6b6a78, 0x6a6672], [3.6, 0x736880, 0x6c6480], [1.2, 0x9474bd, 0x8a6ab8]];
-    for (let i = 0; i < 2; i++) {
-      const [[outer, floorOuter, topOuter], [inner, floorInner, topInner]] = [steps[i], steps[i + 1]];
-      const [a, b] = [outer, inner].map((radius) => radius * Math.tan(RING_STEP / 2));
-      const [near, far] = [RING.radius - outer, RING.radius - inner];
-      addQuad(matrix, [[a, 0, near], [-a, 0, near], [-b, 0, far], [b, 0, far]], [floorOuter, floorOuter, floorInner, floorInner]);
-      const top = RING.height;
-      addQuad(matrix, [[-a, top, near], [a, top, near], [b, top, far], [-b, top, far]], [topOuter, topOuter, topInner, topInner]);
-    }
   }
 
-  const geometry = new THREE.BufferGeometry()
-    .setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-    .setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
-    .setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.computeVertexNormals();
-  // Bolted metal plates, one metre across.
-  const plates = createTexture(256, 256, (ctx, w, h) => {
-    const random = createRandom(11);
-    ctx.fillStyle = '#e4e4e4';
-    ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 40; i++) {
-      ctx.fillStyle = random() < 0.5 ? 'rgba(255, 255, 255, 0.3)' : 'rgba(0, 0, 0, 0.08)';
-      ctx.fillRect(random() * w, random() * h, 8 + random() * 50, 2);
-    }
-    ctx.strokeStyle = '#8b8b8b';
-    ctx.lineWidth = 5;
-    ctx.strokeRect(0, 0, w, h);
-    ctx.fillStyle = '#9b9b9b';
-    for (const x of [22, w - 22]) {
-      for (const y of [22, h - 22]) {
-        ctx.beginPath();
-        ctx.arc(x, y, 6, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-  });
-  plates.wrapS = plates.wrapT = THREE.RepeatWrapping;
-  return new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ map: plates, vertexColors: true }));
+  // The floor and the ceiling are seen from above and below.
+  const reach = 5.32;
+  const flat = (point) => [point.x / 2, point.z / 2];
+  const ground = addChart(0, 0, 512, 512, new THREE.Vector3(-reach, 0, reach), new THREE.Vector3(reach * 2, 0, 0), new THREE.Vector3(0, 0, -reach * 2));
+  const top = addChart(512, 0, 512, 512, new THREE.Vector3(-reach, RING.height, -reach), new THREE.Vector3(reach * 2, 0, 0), new THREE.Vector3(0, 0, reach * 2));
+  for (let side = 0; side < RING.sides; side++) {
+    const edge = [-half, half].map((x) => new THREE.Vector3(x, 0, 0).applyMatrix4(sideMatrix(side)));
+    addFace('floor', ground, [new THREE.Vector3(), edge[1], edge[0]], flat);
+    addFace('plates', top, [new THREE.Vector3(), ...edge].map((point) => point.setY(RING.height)), flat);
+  }
+
+  const shell = [
+    new THREE.Mesh(plates.build({ spot: spots.plates }), createStationMaterial('wall', 'atlas')),
+    new THREE.Mesh(floor.build({ spot: spots.floor }), createStationMaterial('floor', 'atlas')),
+  ];
+  for (const mesh of shell) mesh.renderOrder = 1; // after what stands in front, which saves painting it twice
+  return { shell, charts };
 }
 
 // Many copies of one shape, each with its own place and colour, drawn in one go.
@@ -237,83 +246,333 @@ function drawCopies(parent, geometry, copyMaterial, list) {
 
 const placed = (x, y, z, width, height, depth) => new THREE.Matrix4().makeScale(width, height, depth).setPosition(x, y, z);
 
+// ---- what hangs on the walls. x runs along a side, y up and z into the room.
+
+const wallFeatures = {
+  // An air vent with slats. A broken one hangs from one corner, with some slats gone.
+  vent(parts, x, y, broken = false) {
+    const [width, height] = [0.86, 0.56];
+    parts.box(PAINT.black, at(x, y, 0.004), width - 0.06, height - 0.06, 0.008, { bevel: 0 });
+    const tilt = at(x, y, 0.035);
+    if (broken) tilt.multiply(at(-width / 2, height / 2, 0.02)).multiply(new THREE.Matrix4().makeRotationZ(-0.16)).multiply(at(width / 2, -height / 2, 0));
+    const add = (color, px, py, ...size) => parts.box(color, tilt.clone().multiply(at(px, py, 0)), ...size);
+    for (const side of [-1, 1]) {
+      add(PAINT.frame, side * (width / 2 - 0.025), 0, 0.05, height, 0.06);
+      add(PAINT.frame, 0, side * (height / 2 - 0.025), width, 0.05, 0.06);
+      for (const end of [-1, 1]) parts.disc(PAINT.steel, tilt.clone().multiply(lying(side * (width / 2 - 0.025), end * (height / 2 - 0.025), 0.033)), 0.011, 0.01, 6);
+    }
+    for (let i = 0; i < 7; i++) {
+      if (broken && (i === 2 || i === 5)) continue;
+      const slat = tilt.clone().multiply(at(0, (i - 3) * 0.064, 0)).multiply(new THREE.Matrix4().makeRotationX(0.65));
+      parts.box(PAINT.frame, slat, width - 0.1, 0.05, 0.008, { bevel: 0.002 });
+    }
+  },
+
+  // Two or three upright pipes with flanges and brackets.
+  risers(parts, x, colors) {
+    colors.forEach((color, i) => {
+      const px = x + (i - (colors.length - 1) / 2) * 0.21;
+      const radius = i % 2 ? 0.035 : 0.055;
+      parts.bar(color, [px, 0.3, 0.1], [px, RING.height, 0.1], radius, 12);
+      for (const y of [0.62, 2.3]) {
+        for (const dy of [-0.012, 0.014]) parts.disc(PAINT.steel, at(px, y + dy, 0.1), radius + 0.028, 0.02);
+        for (let k = 0; k < 6; k++) {
+          const angle = k / 6 * Math.PI * 2;
+          parts.disc(PAINT.dark, at(px + Math.cos(angle) * (radius + 0.016), y, 0.1 + Math.sin(angle) * (radius + 0.016)), 0.006, 0.062, 6);
+        }
+      }
+    });
+    for (const y of [1.2, 1.9, 2.75]) parts.box(PAINT.dark, at(x, y, 0.09), colors.length * 0.21 + 0.06, 0.045, 0.16);
+    // A valve wheel on the first of them, long seized.
+    const px = x - (colors.length - 1) / 2 * 0.21;
+    parts.bar(PAINT.steel, [px, 1.55, 0.1], [px, 1.55, 0.25], 0.014);
+    parts.disc(PAINT.steel, at(px, 1.55, 0.1), 0.075, 0.13);
+    parts.shape(PAINT.rail, at(px, 1.55, 0.25), new THREE.TorusGeometry(0.095, 0.011, 8, 24), 0.6, 0.07);
+    for (let k = 0; k < 3; k++) {
+      const [dx, dy] = [Math.cos(k * 2.09 + 0.3) * 0.093, Math.sin(k * 2.09 + 0.3) * 0.093];
+      parts.bar(PAINT.rail, [px, 1.55, 0.25], [px + dx, 1.55 + dy, 0.25], 0.007, 6);
+    }
+  },
+
+  // A fuse box with tubes for the wires running up from it.
+  junction(parts, x, y) {
+    parts.box(PAINT.case, at(x, y, 0.07), 0.46, 0.62, 0.14, { bevel: 0.014 });
+    parts.box(PAINT.frame, at(x, y, 0.145), 0.38, 0.54, 0.014);
+    parts.box(PAINT.steel, at(x + 0.15, y, 0.16), 0.025, 0.1, 0.03);
+    for (const dy of [-0.2, 0.2]) parts.bar(PAINT.steel, [x - 0.195, y + dy - 0.04, 0.15], [x - 0.195, y + dy + 0.04, 0.15], 0.012);
+    for (const [i, dx] of [-0.15, -0.05, 0.05, 0.15].entries()) {
+      parts.tube(PAINT.steel, [[x + dx, y + 0.3, 0.06], [x + dx, 2.45, 0.06], [x + dx, 2.62, 0.075 + i * 0.002], [x + dx, 2.92, 0.12]], 0.014, { sides: 8, pieces: 10 });
+      parts.disc(PAINT.steel, at(x + dx, y + 0.325, 0.06), 0.022, 0.03, 6);
+    }
+    for (const at_ of [1.95, 2.3]) parts.box(PAINT.dark, at(x, at_, 0.045), 0.4, 0.03, 0.09);
+  },
+
+  // A big service hatch, bolted shut.
+  access(parts, x, y) {
+    parts.box(PAINT.frame, at(x, y, 0.015), 1.2, 1.5, 0.03);
+    parts.box(PAINT.case, at(x, y, 0.035), 1.08, 1.38, 0.03, { bevel: 0.012 });
+    for (const dy of [-0.32, 0.32]) parts.box(PAINT.case, at(x, y + dy, 0.052), 0.86, 0.5, 0.016, { bevel: 0.008 });
+    for (const dx of [-1, 0, 1]) {
+      for (const dy of [-1, -0.33, 0.33, 1]) {
+        if (dx || Math.abs(dy) === 1) parts.disc(PAINT.steel, lying(x + dx * 0.505, y + dy * 0.655, 0.055), 0.017, 0.016, 6);
+      }
+    }
+    for (const dx of [-0.3, 0.3]) parts.tube(PAINT.steel, [[x + dx, y - 0.09, 0.05], [x + dx, y - 0.08, 0.1], [x + dx, y + 0.08, 0.1], [x + dx, y + 0.09, 0.05]], 0.011, { pieces: 10 });
+  },
+
+  // One whose cover has come off, with the wires hanging out. The cover leans on the wall below.
+  torn(parts, x, y) {
+    const [width, height] = [0.9, 0.7];
+    parts.box(PAINT.black, at(x, y, 0.004), width, height, 0.008, { bevel: 0 });
+    for (const side of [-1, 1]) {
+      parts.box(PAINT.frame, at(x + side * (width / 2 + 0.02), y, 0.03), 0.06, height + 0.1, 0.06);
+      parts.box(PAINT.frame, at(x, y + side * (height / 2 + 0.02), 0.03), width + 0.1, 0.06, 0.06);
+    }
+    for (let i = 0; i < 4; i++) parts.box(i % 2 ? PAINT.steel : PAINT.case, at(x - 0.32 + i * 0.2, y + 0.12, 0.03), 0.13, 0.28, 0.05);
+    const random = createRandom(5);
+    for (let i = 0; i < 8; i++) {
+      const from = x - 0.36 + i * 0.1;
+      const drop = 0.25 + random() * 0.55;
+      const out = 0.1 + random() * 0.12;
+      const drift = (random() - 0.5) * 0.25;
+      parts.tube(i % 3 ? PAINT.rubber : PAINT.wire, [[from, y + 0.02, 0.04], [from, y - 0.12, 0.09], [from + drift * 0.4, y - height / 2, out], [from + drift, y - height / 2 - drop, out * 0.75]], 0.008, { sides: 5, pieces: 10 });
+    }
+    const cover = at(x + 0.12, 0.44, 0.2).multiply(new THREE.Matrix4().makeRotationX(-0.24)).multiply(new THREE.Matrix4().makeRotationZ(0.05));
+    parts.box(PAINT.case, cover, width, height, 0.02);
+    parts.box(PAINT.case, cover.clone().multiply(at(0, 0, 0.014)), width - 0.2, height - 0.2, 0.012);
+  },
+};
+const FEATURES = {
+  1: (parts) => wallFeatures.risers(parts, 0.25, [PAINT.pipe, PAINT.copper, PAINT.pipe]),
+  2: (parts) => wallFeatures.access(parts, 0, 1.35),
+  3: (parts) => wallFeatures.vent(parts, 0, 1.75, true),
+  4: (parts) => wallFeatures.junction(parts, -0.25, 1.45),
+  5: (parts) => wallFeatures.vent(parts, 0, 1.75),
+  6: (parts) => wallFeatures.risers(parts, -0.35, [PAINT.copper, PAINT.pipe]),
+  7: (parts) => wallFeatures.vent(parts, 0, 0.85),
+  9: (parts) => wallFeatures.access(parts, 0, 1.35),
+  10: (parts) => wallFeatures.risers(parts, 0.3, [PAINT.pipe, PAINT.pipe]),
+  11: (parts) => wallFeatures.torn(parts, 0, 1.55),
+  12: (parts) => wallFeatures.junction(parts, 0.2, 1.45),
+  13: (parts) => wallFeatures.vent(parts, 0, 1.75),
+  14: (parts) => wallFeatures.access(parts, 0, 1.35),
+  15: (parts) => wallFeatures.risers(parts, -0.2, [PAINT.copper, PAINT.pipe, PAINT.pipe]),
+};
+
+function addWallParts(parts, openings) {
+  const half = RING.radius * Math.tan(RING_STEP / 2);
+  for (let side = 0; side < RING.sides; side++) {
+    const opening = openings[side];
+    // A steel beam in every corner: two flanges with a web between them.
+    parts.base = placeAround(sideAngle(side) + RING_STEP / 2, RING.radius / Math.cos(RING_STEP / 2));
+    parts.box(PAINT.frame, at(0, RING.height / 2, -0.03), 0.24, RING.height, 0.05);
+    parts.box(PAINT.dark, at(0, RING.height / 2, -0.09), 0.07, RING.height, 0.1);
+    parts.box(PAINT.frame, at(0, RING.height / 2, -0.15), 0.19, RING.height, 0.03);
+    parts.box(PAINT.frame, at(0, 0.09, -0.1), 0.3, 0.18, 0.2, { bevel: 0.015 });
+    for (const y of [0.4, 1.6, 2.8]) for (const x of [-0.065, 0.065]) parts.disc(PAINT.steel, lying(x, y, -0.168), 0.013, 0.014, 6);
+
+    parts.base = sideMatrix(side);
+    if (!opening) {
+      // Skirting with a channel above it for the strip of light.
+      parts.box(PAINT.dark, at(0, 0.14, 0.03), half * 2 - 0.1, 0.28, 0.07, { bevel: 0.012 });
+      parts.box(PAINT.frame, at(0, 0.405, 0.025), half * 2 - 0.2, 0.05, 0.07);
+    }
+    // A girder above the doors, which carries the pipes.
+    parts.box(PAINT.frame, at(0, 3.02, 0.03), half * 2 - 0.1, 0.05, 0.06);
+    if (FEATURES[side]) FEATURES[side](parts);
+  }
+  // The frame of the way in, and of the exit, which matches the cargo bay's door.
+  parts.base = sideMatrix(ENTRY_SIDE);
+  const x = DOOR.width / 2 + 0.06;
+  for (const dx of [-x, x]) parts.box(PAINT.pale, at(dx, DOOR.height / 2, 0.04), 0.12, DOOR.height, 0.12, { bevel: 0.012 });
+  parts.box(PAINT.pale, at(0, DOOR.height + 0.06, 0.04), DOOR.width + 0.26, 0.12, 0.13, { bevel: 0.012 });
+  parts.box(PAINT.dark, at(0, 0.005, 0), DOOR.width, 0.03, 0.2);
+  parts.base = sideMatrix(EXIT_SIDE);
+  for (const side of [-1, 1]) parts.box(PAINT.pale, at(side * (DOOR.width / 2 + 0.09), DOOR.height / 2, 0.045), 0.18, DOOR.height, 0.1, { bevel: 0.012 });
+  parts.box(PAINT.pale, at(0, DOOR.height + 0.09, 0.045), DOOR.width + 0.37, 0.18, 0.1, { bevel: 0.012 });
+  // The exit's button stands on a post, clear of the corner.
+  const post = -DOOR.width / 2 - 0.4;
+  parts.box(PAINT.case, at(post, 0.79, EXIT_BUTTON_OUT - 0.1), 0.3, 1.5, 0.2, { bevel: 0.015 });
+  parts.box(PAINT.dark, at(post, 0.04, EXIT_BUTTON_OUT - 0.1), 0.4, 0.08, 0.3, { bevel: 0.012 });
+}
+
+function addCeilingParts(parts) {
+  parts.base = new THREE.Matrix4();
+  const circle = (radius, y, wave = 0) => Array.from({ length: 48 }, (_, i) => {
+    const angle = i / 48 * Math.PI * 2;
+    return [Math.sin(angle) * radius, y + Math.sin(i * 1.9) * wave, Math.cos(angle) * radius];
+  });
+  const round = { pieces: 96, closed: true };
+  // Pipes around the wall, above the doors, and a fat air duct nearer to the crystal.
+  parts.tube(PAINT.copper, circle(5.02, 2.93), 0.045, { ...round, sides: 10 });
+  parts.tube(PAINT.pipe, circle(5.0, 3.16), 0.075, { ...round, sides: 12 });
+  parts.tube(PAINT.steel, circle(5.08, 3.31), 0.02, round);
+  parts.tube(PAINT.rubber, circle(5.05, 3.4, 0.02), 0.018, round);
+  parts.tube(PAINT.case, circle(3.05, 3.42), 0.14, { ...round, sides: 14 });
+  for (let side = 0; side < RING.sides; side++) {
+    const corner = sideAngle(side) + RING_STEP / 2;
+    // Beams across the ceiling, and what holds the pipes to them.
+    parts.base = placeAround(corner, 0);
+    parts.box(PAINT.frame, at(0, 3.66, 3.3), 0.16, 0.07, 3.8);
+    parts.box(PAINT.dark, at(0, 3.6, 3.3), 0.05, 0.08, 3.8);
+    parts.box(PAINT.frame, at(0, 3.555, 3.3), 0.13, 0.025, 3.8);
+    parts.shape(PAINT.dark, new THREE.Matrix4().makeRotationY(Math.PI / 2).setPosition(0, 3.42, 3.05), new THREE.TorusGeometry(0.147, 0.014, 6, 18), 0.9, 0.08);
+    // Flanges on the wide pipe, and sleeves on the narrow one.
+    const along = side % 2 ? 0.3 : -0.25;
+    parts.base = placeAround(corner + along / 5, 5.0, 3.16);
+    for (const dx of [-0.013, 0.013]) parts.disc(PAINT.steel, sideways(dx, 0, 0), 0.105, 0.022, 16);
+    parts.base = placeAround(corner + along / 9, 5.02, 2.93);
+    parts.disc(PAINT.steel, sideways(0, 0, 0), 0.056, 0.09, 12);
+    parts.base = new THREE.Matrix4();
+    // Cables that sag from beam to beam.
+    const sag = 0.14 + (side * 7 % 5) * 0.05;
+    const between = (part, out, y) => {
+      const angle = corner + part * RING_STEP;
+      return [-Math.sin(angle) * out, y, Math.cos(angle) * out];
+    };
+    const out = 3.75 + (side % 3) * 0.12;
+    parts.tube(PAINT.rubber, [between(0, out, 3.54), between(0.25, out, 3.54 - sag * 0.75), between(0.5, out, 3.54 - sag), between(0.75, out, 3.54 - sag * 0.75), between(1, out + ((side + 1) % 3 - side % 3) * 0.12, 3.54)], 0.015, { pieces: 10 });
+  }
+
+  // The lamps, in long housings under the ceiling. One has come loose and hangs by one end.
+  for (const side of [...LAMP_SIDES, BROKEN_LAMP]) {
+    parts.base = sideMatrix(side).multiply(at(0, LAMP.y, LAMP.out));
+    const { length } = LAMP;
+    const broken = side === BROKEN_LAMP;
+    for (const end of broken ? [-1] : [-1, 1]) parts.bar(PAINT.steel, [end * 0.45, 0.06, 0], [end * 0.45, 0.26, 0], 0.01, 6);
+    if (broken) {
+      parts.base.multiply(at(-0.45, 0.1, 0)).multiply(new THREE.Matrix4().makeRotationZ(-0.26)).multiply(at(0.45, -0.1, 0));
+      parts.bar(PAINT.steel, [-length / 2 + 0.05, 0, 0], [length / 2 - 0.05, 0, 0], 0.018);
+    }
+    parts.box(PAINT.dark, at(0, 0.06, 0), length + 0.12, 0.05, 0.2);
+    for (const z of [-1, 1]) parts.box(PAINT.dark, at(0, 0.035, z * 0.1), length + 0.12, 0.07, 0.014);
+    for (const end of [-1, 1]) parts.box(PAINT.dark, at(end * (length / 2 + 0.03), 0, 0), 0.05, 0.09, 0.18);
+  }
+}
+
+function addMiddleParts(parts) {
+  const open = [EXIT_SIDE, ...HATCH_SIDES].flatMap((side) => [side - 1, side, side + 1]);
+  const railHalf = RING.rail * Math.tan(RING_STEP / 2);
+  for (let side = 0; side < RING.sides; side++) {
+    if (open.includes(side)) continue;
+    // A railing around the crystal, left open where consoles stand or will rise from the floor.
+    parts.base = sideMatrix(side).multiply(at(0, 0, RING.radius - RING.rail));
+    parts.bar(PAINT.rail, [-railHalf, 1, 0], [railHalf, 1, 0], 0.026, 10);
+    parts.bar(PAINT.rail, [-railHalf, 0.55, 0], [railHalf, 0.55, 0], 0.016);
+    parts.box(PAINT.dark, at(0, 0.06, 0), railHalf * 2, 0.12, 0.014);
+    for (const end of open.includes((side + 1) % RING.sides) ? [-1, 1] : [-1]) {
+      parts.bar(PAINT.rail, [end * railHalf, 0, 0], [end * railHalf, 1, 0], 0.022, 10);
+      parts.shape(PAINT.rail, at(end * railHalf, 1, 0), new THREE.SphereGeometry(0.034, 10, 8), 0.2, 0.1);
+      parts.disc(PAINT.steel, at(end * railHalf, 0.55, 0), 0.03, 0.05, 10);
+      parts.disc(PAINT.steel, at(end * railHalf, 0.01, 0), 0.06, 0.02, 12);
+    }
+  }
+  // Frames of the hatches in the floor. createHatches makes the halves that shut them.
+  for (const side of HATCH_SIDES) {
+    parts.base = sideMatrix(side).multiply(at(0, 0, RING.radius - HATCH.out));
+    parts.box(PAINT.black, at(0, 0.002, 0), HATCH.width, 0.004, HATCH.depth, { bevel: 0 });
+    for (const end of [-1, 1]) {
+      parts.box(PAINT.frame, at(0, 0.008, end * (HATCH.depth / 2 + 0.035)), HATCH.width + 0.14, 0.016, 0.07, { bevel: 0.005 });
+      parts.box(PAINT.frame, at(end * (HATCH.width / 2 + 0.035), 0.008, 0), 0.07, 0.016, HATCH.depth, { bevel: 0.005 });
+    }
+  }
+
+  // The base under the crystal, and what the energy comes from on the ceiling.
+  parts.base = new THREE.Matrix4();
+  parts.lathe(PAINT.dark, at(0, 0, 0), [[1.62, 0], [1.62, 0.07], [1.5, 0.1], [1.42, 0.24], [1.3, 0.28], [1.05, 0.28], [1.02, 0.2], [0.78, 0.2], [0.72, 0.34], [0.5, 0.36], [0.42, 0.3], [0, 0.3]], 40);
+  const upsideDown = new THREE.Matrix4().makeRotationX(Math.PI).setPosition(0, RING.height, 0);
+  parts.lathe(PAINT.dark, upsideDown, [[1.6, 0], [1.6, 0.05], [1.4, 0.12], [1.3, 0.2], [0.9, 0.2], [0.8, 0.12], [0.5, 0.12], [0.42, 0.26], [0.2, 0.3], [0, 0.3]], 40);
+  for (const [radius, y] of [[1.35, 3.53], [1.05, 3.47], [0.62, 3.55]]) {
+    parts.shape(PAINT.copper, new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(0, y, 0), new THREE.TorusGeometry(radius, 0.035, 8, 48), radius * 6.3, 0.22);
+  }
+  for (let i = 0; i < 8; i++) {
+    const angle = (i + 0.5) / 8 * Math.PI * 2;
+    // Claws that hold the base down, with bolts and a cable each, and clamps around the coils above.
+    parts.base = placeAround(angle, 1.36);
+    parts.box(PAINT.case, at(0, 0.2, 0), 0.2, 0.26, 0.34, { bevel: 0.02 });
+    parts.box(PAINT.frame, at(0, 0.36, -0.16), 0.13, 0.1, 0.42, { bevel: 0.02 });
+    parts.box(PAINT.steel, at(0, 0.05, 0.27), 0.28, 0.06, 0.16);
+    for (const dx of [-0.09, 0.09]) parts.disc(PAINT.steel, at(dx, 0.09, 0.27), 0.022, 0.03, 6);
+    parts.base = placeAround(angle, 1.18, RING.height);
+    parts.box(PAINT.frame, at(0, -0.17, 0), 0.09, 0.2, 0.56, { bevel: 0.012 });
+    parts.base = placeAround(angle + 0.2, 0);
+    parts.tube(PAINT.rubber, [[0, 0.16, 1.4], [0.03, 0.15, 1.62], [0.02, 0.09, 1.74], [0.01, -0.02, 1.78]], 0.032, { sides: 8, pieces: 12 });
+    parts.disc(PAINT.frame, at(0.012, 0.012, 1.775), 0.06, 0.024, 16);
+  }
+}
+
 function buildRing(group) {
   const openings = {
     [ENTRY_SIDE]: { width: DOOR.width, height: DOOR.height },
     [EXIT_SIDE]: { width: DOOR.width, height: DOOR.height, depth: WALL },
   };
-  const shell = createRingShell(openings);
-  group.add(shell);
+  const { shell, charts } = createRingShell(openings);
+  group.add(...shell);
 
-  const half = RING.radius * Math.tan(RING_STEP / 2);
-  const boxes = [];
-  const add = (side, color, ...place) => boxes.push({ color, matrix: sideMatrix(side).multiply(placed(...place)) });
-  const trim = 0x5d5054;
-  const pale = 0xd8cfc8;
-  for (let side = 0; side < RING.sides; side++) {
-    add(side, trim, half, RING.height / 2, 0.02, 0.2, RING.height, 0.16);
-    const opening = openings[side];
-    if (!opening) add(side, trim, 0, 0.15, 0.03, half * 2, 0.3, 0.06);
-    if (side === ENTRY_SIDE) {
-      const x = opening.width / 2 + 0.05;
-      for (const at of [-x, x]) add(side, pale, at, opening.height / 2, 0.03, 0.1, opening.height, 0.1);
-      add(side, pale, 0, opening.height + 0.05, 0.03, opening.width + 0.2, 0.1, 0.1);
-    }
-    // Lights over every other side, high up and out of the way.
-    if (side % 2 === 1) add(side, new THREE.Color(9, 8, 7), 0, 3.45, 0.06, 0.9, 0.08, 0.06);
-  }
-  // The exit has the same frame as the cargo bay's door.
-  for (const at of [-1, 1]) add(EXIT_SIDE, pale, at * (DOOR.width / 2 + 0.09), DOOR.height / 2, 0.05, 0.18, DOOR.height, 0.1);
-  add(EXIT_SIDE, pale, 0, DOOR.height + 0.09, 0.05, DOOR.width + 0.36, 0.18, 0.1);
-  add(ENTRY_SIDE, trim, 0, 0.005, 0, DOOR.width, 0.03, 0.2);
-  // A railing around the crystal, left open where consoles stand or will rise from the floor.
-  const open = [EXIT_SIDE, ...HATCH_SIDES].flatMap((side) => [side - 1, side, side + 1]);
-  const railHalf = RING.rail * Math.tan(RING_STEP / 2);
-  for (let side = 0; side < RING.sides; side++) {
-    if (open.includes(side)) continue;
-    const z = RING.radius - RING.rail;
-    add(side, 0xb3a49e, 0, 1, z, railHalf * 2 + 0.02, 0.05, 0.05);
-    add(side, 0x8d7f7c, 0, 0.55, z, railHalf * 2, 0.035, 0.035);
-    add(side, 0x8d7f7c, -railHalf, 0.5, z, 0.05, 1, 0.05);
-    if (open.includes((side + 1) % RING.sides)) add(side, 0x8d7f7c, railHalf, 0.5, z, 0.05, 1, 0.05);
-  }
-  // Frames of the hatches in the floor. createHatches makes the halves that shut them.
-  for (const side of HATCH_SIDES) add(side, 0x16151b, 0, 0.004, RING.radius - HATCH.out, HATCH.width + 0.1, 0.008, HATCH.depth + 0.1);
-  // The exit's button stands on a post, clear of the corner.
-  add(EXIT_SIDE, 0x4a4247, -DOOR.width / 2 - 0.4, 0.77, EXIT_BUTTON_OUT - 0.1, 0.3, 1.54, 0.2);
-  drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
+  const parts = new Parts('ring');
+  addWallParts(parts, openings);
+  addCeilingParts(parts);
+  addMiddleParts(parts);
+  const still = new THREE.Mesh(parts.build(), createStationMaterial('metal', 'baked'));
+  group.add(still);
 
-  // Pipes: rings with as many corners as the room, running above the doors.
-  const metal = new THREE.MeshLambertMaterial();
-  const ring = new THREE.TorusGeometry(1, 0.016, 6, RING.sides).rotateX(Math.PI / 2).rotateY(RING_STEP / 2);
-  const wide = (RING.radius - 0.14) / Math.cos(RING_STEP / 2);
-  drawCopies(group, ring, metal, [
-    { color: 0xb87347, matrix: placed(0, 2.98, 0, wide, wide, wide) },
-    { color: 0x7e8894, matrix: placed(0, 3.2, 0, wide, wide * 0.8, wide) },
-  ]);
-  // The base under the crystal, and the ring on the ceiling that the energy comes from.
-  drawCopies(group, new THREE.CylinderGeometry(1, 1.12, 1, RING.sides * 2), metal, [
-    { color: 0x4d4348, matrix: placed(0, 0.13, 0, 1.4, 0.26, 1.4) },
-    { color: 0x6d6070, matrix: placed(0, 0.3, 0, 0.9, 0.1, 0.9) },
-    { color: 0x4d4348, matrix: placed(0, RING.height - 0.1, 0, 1.25, 0.2, 1.25) },
-  ]);
-
-  // Strips of light above the skirting, which blink on the beat all around the room.
+  // The tubes of the lamps, and strips of light above the skirting, which blink on the beat.
+  const tube = new THREE.CylinderGeometry(0.022, 0.022, LAMP.length - 0.08, 10).rotateZ(Math.PI / 2);
+  const lamps = LAMP_SIDES.map((side) => sideMatrix(side).multiply(at(0, LAMP.y, LAMP.out)));
+  drawCopies(group, tube, new THREE.MeshBasicMaterial(), lamps.map((matrix) => ({ color: new THREE.Color(3, 2.8, 2.5), matrix })));
+  const width = RING.radius * Math.tan(RING_STEP / 2) * 2 - 0.3;
   const strips = [];
   for (let side = 0; side < RING.sides; side++) {
-    if (!openings[side]) strips.push({ color: 0xffffff, matrix: sideMatrix(side).multiply(placed(0, 0.34, 0.02, half * 2 - 0.3, 0.05, 0.05)) });
+    if (!openings[side]) strips.push(sideMatrix(side).multiply(at(0, 0.33, 0.012)));
   }
-  const glow = drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), strips);
-  return { shell, glow };
+  const glow = drawCopies(group, new THREE.BoxGeometry(width, 0.05, 0.03), new THREE.MeshBasicMaterial(), strips.map((matrix) => ({ color: 0xffffff, matrix })));
+  // For tools/bake-light.js.
+  const lights = { lamps, lampLength: LAMP.length, strips, stripLength: width };
+  return { shell, still, glow, charts, lights };
+}
+
+// The body of a shutdown console and the case of its screen. board is the place of the sloping
+// board that its buttons are on.
+function addConsoleParts(parts, middle, board) {
+  const { width, depth, boardHeight, screenWidth, screenHeight, screenY, screenZ } = CONSOLE;
+  parts.base = middle;
+  const top = boardHeight - 0.26;
+  // The cabinet: a body between two side plates, with a vent, bolts and a plinth.
+  parts.box(PAINT.case, at(0, top / 2 + 0.03, -depth / 2 - 0.02), width - 0.16, top - 0.06, depth - 0.08, { bevel: 0.012, piece: 0.2 });
+  parts.box(PAINT.dark, at(0, 0.05, -depth / 2 - 0.02), width - 0.06, 0.1, depth - 0.02, { bevel: 0.012 });
+  for (const end of [-1, 1]) {
+    parts.box(PAINT.frame, at(end * (width / 2 - 0.065), top / 2 + 0.05, -depth / 2 - 0.02), 0.05, top - 0.02, depth - 0.03, { bevel: 0.01, piece: 0.2 });
+    for (const y of [0.18, 0.4, 0.6]) parts.disc(PAINT.steel, lying(end * (width / 2 - 0.065), y, -0.032), 0.012, 0.012, 6);
+  }
+  parts.box(PAINT.black, at(0, 0.33, -0.058), 0.66, 0.34, 0.006, { bevel: 0 });
+  for (let i = 0; i < 6; i++) {
+    parts.box(PAINT.frame, at(0, 0.2 + i * 0.053, -0.045).multiply(new THREE.Matrix4().makeRotationX(0.6)), 0.68, 0.036, 0.008, { bevel: 0.002, piece: 0.25 });
+  }
+  // The screen: a deep case with a frame around the glass, on a stand with cables behind it.
+  parts.box(PAINT.dark, at(0, screenY, screenZ - 0.07), screenWidth + 0.08, screenHeight + 0.08, 0.12, { bevel: 0.02 });
+  for (const end of [-1, 1]) {
+    parts.box(PAINT.case, at(end * (screenWidth / 2 + 0.035), screenY, screenZ - 0.01), 0.07, screenHeight + 0.14, 0.09, { bevel: 0.014, piece: 0.2 });
+    parts.box(PAINT.case, at(0, screenY + end * (screenHeight / 2 + 0.035), screenZ - 0.01), screenWidth, 0.07, 0.09, { bevel: 0.014, piece: 0.2 });
+    for (const up of [-1, 1]) parts.disc(PAINT.steel, lying(end * (screenWidth / 2 + 0.035), screenY + up * (screenHeight / 2 + 0.035), screenZ + 0.038), 0.012, 0.01, 6);
+    parts.bar(PAINT.steel, [end * 0.26, 0.6, screenZ - 0.13], [end * 0.26, screenY + 0.1, screenZ - 0.13], 0.03, 10);
+    parts.tube(PAINT.rubber, [[end * 0.1, screenY - 0.1, screenZ - 0.12], [end * 0.12, screenY - 0.3, screenZ - 0.24], [end * 0.18, 0.9, screenZ - 0.26], [end * 0.2, 0.5, screenZ - 0.19]], 0.018, { pieces: 12 });
+    parts.tube(PAINT.rubber, [[end * 0.3, 0.3, -depth + 0.03], [end * 0.3, 0.2, -depth - 0.1], [end * 0.24, 0.03, -depth - 0.22], [end * 0.2, 0.03, -0.92]], 0.03, { sides: 8, pieces: 12 });
+  }
+  for (let i = 0; i < 5; i++) parts.box(PAINT.dark, at((i - 2) * 0.19, screenY + 0.08, screenZ - 0.14), 0.03, 0.4, 0.03);
+  parts.base = middle.clone().multiply(board);
+  parts.box(PAINT.dark, at(0, 0, -0.05), width - 0.1, 0.56, 0.1, { bevel: 0.016, piece: 0.16 });
+  for (const end of [-1, 1]) parts.box(PAINT.frame, at(end * (width / 2 - 0.05), 0, -0.035), 0.05, 0.6, 0.13, { bevel: 0.012, piece: 0.2 });
 }
 
 // The halves that shut the hatches, drawn in one go. They slide apart over the floor.
 function createHatches(group) {
   const place = (side, half, open) => (
-    sideMatrix(side).multiply(placed(half * HATCH.width * (0.25 + open * 0.5), 0.018, RING.radius - HATCH.out, HATCH.width / 2 - 0.02, 0.02, HATCH.depth))
+    sideMatrix(side).multiply(at(half * HATCH.width * (0.25 + open * 0.5), 0.018, RING.radius - HATCH.out))
   );
-  const mesh = drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(),
-    HATCH_SIDES.flatMap((side) => [-1, 1].map((half) => ({ color: 0x7a6f80, matrix: place(side, half, 0) }))));
+  const plate = new Parts().box(0xffffff, new THREE.Matrix4(), HATCH.width / 2 - 0.02, 0.022, HATCH.depth - 0.01, { bevel: 0.006, piece: 2, worn: 1.4 }).build();
+  const plain = new THREE.Color(0.6, 0.58, 0.56);
+  const mesh = drawCopies(group, plate, createStationMaterial('floor', 'guess'),
+    HATCH_SIDES.flatMap((side) => [-1, 1].map((half) => ({ color: plain, matrix: place(side, half, 0) }))));
   return {
     setOpen(index, open) {
       [-1, 1].forEach((half, i) => mesh.setMatrixAt(index * 2 + i, place(HATCH_SIDES[index], half, open)));
@@ -322,7 +581,7 @@ function createHatches(group) {
     },
     // Lights up a hatch, to show that something is coming.
     setGlow(index, glow) {
-      const color = new THREE.Color(0x7a6f80).lerp(new THREE.Color(0.3, 2.2, 3), glow);
+      const color = plain.clone().lerp(new THREE.Color(1, 3.2, 4), glow);
       for (const i of [0, 1]) mesh.setColorAt(index * 2 + i, color);
       mesh.instanceColor.needsUpdate = true;
     },
@@ -433,31 +692,68 @@ function createCrystal(group) {
     power: { value: 1 },             // of the whole crystal
     stagePower: { value: new Array(MOST_TENDRILS).fill(1) }, // of each stage's tendrils
     stages: { value: 1 },
+    around: industrial.uniforms.around,
   };
   const glowing = { uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide };
 
   const gem = new THREE.Mesh(createCrystalShape(), new THREE.ShaderMaterial({
     uniforms,
     vertexShader: `
-      varying float vShade;
-      varying float vHeight;
+      varying vec3 vNormal;
+      varying vec3 vSeen;
+      varying vec3 vPlace;
       void main() {
-        // The light depends on where you look from, so the faces flash as it turns.
-        vec3 seen = normalize(normalMatrix * normal);
-        vShade = 0.25 + 0.35 * max(0.0, dot(seen, normalize(vec3(-0.5, 0.7, 0.5)))) + 0.75 * pow(max(0.0, dot(seen, normalize(vec3(0.45, 0.25, 0.85)))), 5.0);
-        vHeight = position.y;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vPlace = position;
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        vec4 place = modelMatrix * vec4(position, 1.0);
+        vSeen = place.xyz - cameraPosition;
+        gl_Position = projectionMatrix * viewMatrix * place;
+      }`,
+    fragmentShader: `
+      uniform float time;
+      uniform float beat;
+      uniform float power;
+      uniform samplerCube around;
+      varying vec3 vNormal;
+      varying vec3 vSeen;
+      varying vec3 vPlace;
+      void main() {
+        vec3 eye = normalize(vSeen);
+        vec3 facing = normalize(vNormal);
+        float edge = pow(1.0 - max(0.0, -dot(eye, facing)), 3.0);
+        // Looks into it: the view bends at each face, so every face shows another part of the glow inside.
+        vec3 inside = refract(eye, facing, 0.65);
+        vec3 deep = vPlace + inside * 0.35;
+        float core = exp(-dot(deep.xz, deep.xz) * 9.0) * smoothstep(1.2, 0.1, abs(deep.y));
+        float veins = pow(0.5 + 0.5 * sin(deep.y * 9.0 + sin(deep.x * 13.0 + time * 0.7) * 2.0 + deep.z * 11.0), 5.0);
+        vec3 mirror = textureCube(around, reflect(eye, facing), 1.0).rgb;
+        vec3 lit = mix(vec3(0.1, 0.012, 0.32), vec3(0.62, 0.2, 1.0), core) + vec3(0.7, 0.35, 1.0) * veins * core * 0.5;
+        lit = lit * (0.75 + 0.5 * beat) + vec3(0.6, 0.35, 1.0) * edge * 0.6;
+        vec3 dark = vec3(0.02, 0.016, 0.035) + vec3(0.04, 0.035, 0.06) * core;
+        vec3 color = mix(dark, lit, power) + mirror * (0.12 + 0.6 * edge);
+        gl_FragColor = vec4(1.0 - exp(-color * 1.7), 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }));
+
+  // A haze of light around it, in place of the glow that a camera would see. It always faces you.
+  const haze = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.8), new THREE.ShaderMaterial({
+    ...glowing,
+    vertexShader: `
+      varying vec2 vSpot;
+      void main() {
+        vSpot = uv * 2.0 - 1.0;
+        vec4 seen = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        seen.xy += position.xy;
+        gl_Position = projectionMatrix * seen;
       }`,
     fragmentShader: `
       uniform float beat;
       uniform float power;
-      varying float vShade;
-      varying float vHeight;
+      varying vec2 vSpot;
       void main() {
-        vec3 dark = vec3(0.035, 0.03, 0.06) + vec3(0.1, 0.1, 0.14) * vShade;
-        vec3 lit = mix(vec3(0.16, 0.02, 0.5), vec3(0.9, 0.42, 1.0), vShade * vShade) * (0.3 + vShade) * (0.8 + 0.45 * beat);
-        lit += vec3(0.16, 0.05, 0.24) * smoothstep(0.7, 0.0, abs(vHeight)) * beat;
-        gl_FragColor = vec4(mix(dark, lit, power), 1.0);
+        float fade = max(0.0, 1.0 - dot(vSpot, vSpot));
+        gl_FragColor = vec4(vec3(0.3, 0.1, 0.65) * fade * fade * fade * (0.22 + 0.2 * beat) * power, 1.0);
         #include <colorspace_fragment>
       }`,
   }));
@@ -532,11 +828,12 @@ function createCrystal(group) {
 
   const middle = new THREE.Group();
   middle.position.y = CRYSTAL.y;
-  middle.add(gem, shield, tendrils);
+  middle.add(gem, haze, shield, tendrils);
   group.add(middle);
   let turn = 0;
 
   return {
+    group: middle,
     setTendrils(stages) {
       if (uniforms.stages.value === stages && tendrils.geometry.attributes.position) return;
       uniforms.stages.value = stages;
@@ -556,7 +853,7 @@ function createCrystal(group) {
       turn += dt * (0.05 + 0.45 * power);
       gem.rotation.y = turn;
       gem.position.y = Math.sin(uniforms.time.value * 0.9) * 0.05 * power - (1 - power) * 0.12;
-      shield.visible = tendrils.visible = power > 0.01;
+      haze.visible = shield.visible = tendrils.visible = power > 0.01;
     },
   };
 }
@@ -1092,32 +1389,27 @@ const shutdown = {
   panels: [],
   figures: [],                       // a controller on each board, for the headset
   lamps: null,
+  still: null,                       // the parts that never move
   drawn: '',
 
   // ---- building
 
   build(group) {
-    const boxes = [];
+    const parts = new Parts('shutdown');
     const lamps = [];
     this.panels = SHUTDOWN_ANGLES.map((angle) => {
-      const { width, depth, boardHeight, screenWidth, screenHeight, screenY, screenZ } = CONSOLE;
+      const { boardHeight, screenWidth, screenHeight, screenY, screenZ } = CONSOLE;
       const place = new THREE.Group();
       const middle = consoleMatrix(angle);
       place.applyMatrix4(middle);
       group.add(place);
-      const add = (color, ...at) => boxes.push({ color, matrix: middle.clone().multiply(placed(...at)) });
-      const top = boardHeight - 0.26;
-      add(0x4a4247, 0, top / 2, -depth / 2 - 0.02, width - 0.1, top, depth - 0.06);
-      add(0x2c2a33, 0, screenY, screenZ - 0.05, screenWidth + 0.08, screenHeight + 0.08, 0.08);
-      add(0x4a4247, 0, screenY - 0.3, screenZ - 0.12, 0.3, 0.7, 0.08);
-
       // The board leans back a little, to face someone standing in front of it.
       const board = new THREE.Group();
       board.position.set(0, boardHeight, -0.2);
       board.rotation.x = -0.42;
       place.add(board);
       board.updateMatrix();
-      boxes.push({ color: 0x35323c, matrix: middle.clone().multiply(board.matrix).multiply(placed(0, 0, -0.05, width - 0.1, 0.56, 0.1)) });
+      addConsoleParts(parts, middle, board.matrix);
       lamps.push({ color: 0xffffff, matrix: middle.clone().multiply(board.matrix).multiply(placed(0.44, -0.15, 0.01, 0.12, 0.12, 0.03)) });
 
       const screen = addPanel(screenWidth, screenHeight, 700, place);
@@ -1126,7 +1418,8 @@ const shutdown = {
       falling.position.z = screenZ + 0.002;
       return { place, board, screen, falling };
     });
-    drawCopies(group, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
+    this.still = new THREE.Mesh(parts.build(), createStationMaterial('metal', 'baked'));
+    group.add(this.still);
     const lampShape = new THREE.CylinderGeometry(0.5, 0.5, 1, 20).rotateX(Math.PI / 2);
     this.lamps = drawCopies(group, lampShape, new THREE.MeshBasicMaterial(), lamps);
     this.startButton = this.addButton(this.panels[1].board, START_CELL, 0, -0.15, 0.17);
@@ -1363,7 +1656,7 @@ const pistons = {
   buttons: [],                       // the pistons, from left to right
   symbols: [],
   place: null,                       // the console, which moves up and down as a whole
-  metal: null, rings: null, lamps: null, labels: null,
+  still: null, metal: null, rings: null, lamps: null, labels: null,
 
   // ---- building
 
@@ -1373,17 +1666,35 @@ const pistons = {
     group.add(place);
     this.place = place;
 
-    const boxes = [];
-    const add = (color, ...at) => boxes.push({ color, matrix: placed(...at) });
+    const parts = new Parts('pistons');
     const { gap, z, ring } = PISTON;
     const width = gap * 4 + 0.14;
-    add(0x4a4247, 0, 0.32, -0.27, width, 0.64, 0.5);
-    add(0x35323c, 0, 0.66, -0.27, width + 0.04, 0.04, 0.54);
+    // The cabinet, with a vent and bolted side plates.
+    parts.box(PAINT.case, at(0, 0.32, -0.27), width - 0.06, 0.64, 0.46, { bevel: 0.012, piece: 0.2 });
+    parts.box(PAINT.dark, at(0, 0.05, -0.27), width + 0.02, 0.1, 0.52, { bevel: 0.012 });
+    parts.box(PAINT.dark, at(0, 0.66, -0.27), width + 0.04, 0.04, 0.54, { piece: 0.2 });
+    parts.box(PAINT.black, at(0, 0.3, -0.037), 0.7, 0.28, 0.006, { bevel: 0 });
+    for (let i = 0; i < 5; i++) parts.box(PAINT.frame, at(0, 0.19 + i * 0.055, -0.024).multiply(new THREE.Matrix4().makeRotationX(0.6)), 0.72, 0.036, 0.008, { bevel: 0.002, piece: 0.25 });
     // A dark plate behind the pistons keeps the glow of the crystal out of the way.
-    add(0x24222b, 0, 1.13, -0.42, width, 0.94, 0.04);
-    for (const side of [-1, 1]) add(0x5d5054, side * (width / 2), 1.13, -0.42, 0.05, 0.98, 0.09);
-    add(0x5d5054, 0, 1.62, -0.42, width + 0.05, 0.05, 0.09);
-    for (let i = 0; i < 4; i++) add(0x8d7f7c, this.pistonX(i), ring, (z - 0.42) / 2 - 0.05, 0.03, 0.025, 0.1);
+    parts.box(PAINT.black, at(0, 1.13, -0.42), width, 0.94, 0.04, { piece: 0.2 });
+    for (const side of [-1, 1]) {
+      parts.box(PAINT.frame, at(side * (width / 2 - 0.02), 0.34, -0.27), 0.05, 0.56, 0.49, { bevel: 0.01, piece: 0.2 });
+      parts.box(PAINT.frame, at(side * (width / 2), 1.13, -0.42), 0.06, 0.98, 0.1, { bevel: 0.012, piece: 0.2 });
+      for (const y of [0.18, 0.5]) parts.disc(PAINT.steel, lying(side * (width / 2 - 0.02), y, -0.022), 0.012, 0.012, 6);
+      for (const y of [0.75, 1.05, 1.35, 1.55]) parts.disc(PAINT.steel, lying(side * (width / 2), y, -0.367), 0.012, 0.012, 6);
+      parts.tube(PAINT.rubber, [[side * 0.4, 1.5, -0.44], [side * 0.42, 1.4, -0.52], [side * 0.36, 0.9, -0.55], [side * 0.34, 0.5, -0.49]], 0.02, { pieces: 12 });
+    }
+    parts.box(PAINT.frame, at(0, 1.62, -0.42), width + 0.05, 0.06, 0.1, { bevel: 0.012 });
+    for (let i = 0; i < 4; i++) {
+      const x = this.pistonX(i);
+      parts.box(PAINT.rail, at(x, ring, (z - 0.42) / 2 - 0.05), 0.03, 0.025, 0.1);
+      // The cylinders that the pistons come out of.
+      parts.lathe(PAINT.steel, at(x, 0.68, z), [[0.118, 0], [0.118, 0.025], [0.095, 0.03], [0.095, 0.13], [0.108, 0.135], [0.108, 0.17], [0.1, 0.18], [0.04, 0.18]], 24);
+      for (let k = 0; k < 6; k++) {
+        const angle = (k + 0.5) / 6 * Math.PI * 2;
+        parts.disc(PAINT.dark, at(x + Math.sin(angle) * 0.107, 0.71, z + Math.cos(angle) * 0.107), 0.008, 0.02, 6);
+      }
+    }
 
     // The board leans back, to face someone standing in front of it.
     const board = new THREE.Group();
@@ -1391,16 +1702,20 @@ const pistons = {
     board.rotation.x = -0.5;
     place.add(board);
     board.updateMatrix();
-    boxes.push({ color: 0x35323c, matrix: board.matrix.clone().multiply(placed(0, 0, -0.05, width, 0.22, 0.1)) });
-    drawCopies(place, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), boxes);
+    parts.base = board.matrix.clone();
+    parts.box(PAINT.dark, at(0, 0, -0.05), width, 0.22, 0.1, { bevel: 0.014, piece: 0.16 });
+    for (const end of [-1, 1]) parts.box(PAINT.frame, at(end * (width / 2 - 0.01), 0, -0.04), 0.04, 0.25, 0.13, { bevel: 0.01 });
+    parts.box(PAINT.black, at(0, 0, 0.002), 0.19, 0.19, 0.014, { bevel: 0.006 });
+    this.still = new THREE.Mesh(parts.build(), createStationMaterial('metal', 'baked'));
+    place.add(this.still);
 
-    // Housings stand still. Shafts and caps, of which there can be two, move.
-    const tube = new THREE.CylinderGeometry(1, 1, 1, 20);
-    const housings = [0, 1, 2, 3].map((i) => ({ color: 0x6d6070, matrix: placed(this.pistonX(i), 0.76, z, 0.095, 0.2, 0.095) }));
+    // Shafts and caps move. There can be two caps on one shaft.
+    const tube = new Parts().lathe(0xffffff, at(0, 0, 0), [[0, -0.5], [0.9, -0.5], [1, -0.42], [1, 0.42], [0.9, 0.5], [0, 0.5]], 24).build();
+    tube.attributes.uv.array.forEach((value, i, uv) => { uv[i] = value * 0.08; }); // the shape is far smaller than a metre
     const moving = Array.from({ length: 12 }, () => ({ color: 0xffffff, matrix: placed(0, 0, 0, 0, 0, 0) }));
-    this.metal = drawCopies(place, tube, new THREE.MeshLambertMaterial(), [...housings, ...moving]);
+    this.metal = drawCopies(place, tube, createStationMaterial('metal', 'guess'), moving);
     const hoop = new THREE.TorusGeometry(0.091, 0.008, 6, 28).rotateX(Math.PI / 2);
-    this.rings = drawCopies(place, hoop, new THREE.MeshBasicMaterial(), housings.map((_, i) => (
+    this.rings = drawCopies(place, hoop, new THREE.MeshBasicMaterial(), [0, 1, 2, 3].map((i) => (
       { color: 0xffffff, matrix: placed(this.pistonX(i), ring, z, 1, 1, 1) }
     )));
     this.labels = this.addSymbols(place, 9, 8);
@@ -1426,6 +1741,7 @@ const pistons = {
   // How far it has come up: 0 is under the floor and 1 all the way up.
   setRise(part) {
     this.place.visible = part > 0;
+    industrial.uniforms.risen.value = THREE.MathUtils.smootherstep(part, 0, 1); // its shadow
     this.place.position.y = -RISE.depth * (1 - THREE.MathUtils.smootherstep(part, 0, 1));
   },
 
@@ -1467,17 +1783,17 @@ const pistons = {
       const name = (this.inVr ? this.handLanes : this.keyLanes)[button.panelIndex][button.index];
       const lane = this.inVr ? PART_COLORS[partOf(name)] : LANE_COLORS[i];
       const top = low + height * stroke;
-      this.metal.setMatrixAt(4 + i, matrix.copy(placed(x, (0.7 + top) / 2, z, 0.034, top - 0.7, 0.034)));
-      this.metal.setColorAt(4 + i, color.set(live ? 0xc9c2cc : 0x4d4a55));
+      this.metal.setMatrixAt(i, matrix.copy(placed(x, (0.7 + top) / 2, z, 0.034, top - 0.7, 0.034)));
+      this.metal.setColorAt(i, color.set(live ? 0xc9c2cc : 0x4d4a55));
 
       // The second cap is as far below the first as a piston moves in half a beat.
       [0, 1].forEach((k) => {
         const y = top - k * 0.5 * stroke / PISTON_RISE;
         const shown = k === 0 || double;
-        this.metal.setMatrixAt(8 + k * 4 + i, matrix.copy(shown ? placed(x, y, z, cap, thick, cap) : placed(x, y, z, 0, 0, 0)));
+        this.metal.setMatrixAt(4 + k * 4 + i, matrix.copy(shown ? placed(x, y, z, cap, thick, cap) : placed(x, y, z, 0, 0, 0)));
         // Darker behind the pictures of a controller, which have more to show than a key.
         color.set(isWrong ? COLORS.red : lane).multiplyScalar(!live ? 0.12 : this.inVr ? 0.2 : 0.42);
-        this.metal.setColorAt(8 + k * 4 + i, color);
+        this.metal.setColorAt(4 + k * 4 + i, color);
         if (!shown || !live) return;
         this.labels.setMatrixAt(labels, matrix.makeScale(symbol, symbol, 1).setPosition(x, y, 0));
         this.labels.setColorAt(labels, color.set(isWrong ? COLORS.red : lane));
@@ -1515,6 +1831,21 @@ const pistons = {
 
 // ---------------------------------------------------------------- the engine room
 
+// A door leaf with raised panels and rivets, around its own middle.
+function createDoorShape(width, height, depth) {
+  const parts = new Parts();
+  parts.box(0xffffff, new THREE.Matrix4(), width, height, depth, { bevel: 0.01, piece: 0.5 });
+  for (const y of [-1, 1]) {
+    for (const x of [-1, 1]) {
+      parts.box(0xffffff, at(x * width / 4, y * height / 4, 0), width / 2 - 0.12, height / 2 - 0.2, depth + 0.04, { bevel: 0.018, piece: 0.5 });
+      for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        parts.disc(0xb0b0b0, lying(x * width / 4 + dx * (width / 4 - 0.1), y * height / 4 + dy * (height / 4 - 0.14), 0), 0.014, depth + 0.06, 6);
+      }
+    }
+  }
+  return parts.build();
+}
+
 const engineRoom = {
   group: new THREE.Group(),
   puzzles: [shutdown, pistons],      // in the order they are played
@@ -1529,12 +1860,13 @@ const engineRoom = {
     const { group } = this;
     group.position.set(RING_CENTER.x, 0, RING_CENTER.z);
     scene.add(group);
-    const { shell, glow } = buildRing(group);
-    this.glow = glow;
+    industrial.setUp();
+    this.ring = buildRing(group);
+    this.glow = this.ring.glow;
     this.hatches = createHatches(group);
     for (const puzzle of this.puzzles) puzzle.build(group);
 
-    this.gate = new THREE.Mesh(new THREE.BoxGeometry(DOOR.width, DOOR.height, 0.08), new THREE.MeshLambertMaterial({ color: 0x8d7f7c }));
+    this.gate = new THREE.Mesh(createDoorShape(DOOR.width, DOOR.height, 0.08), createStationMaterial('metal', 'guess', PAINT.pipe));
     group.add(this.gate);
     this.crystal = createCrystal(group);
 
@@ -1543,7 +1875,15 @@ const engineRoom = {
     outside.position.copy(group.position).negate();
     group.add(outside);
     this.exit = createDoor(outside, RING_CENTER.z - RING.radius, EXIT_BUTTON_OUT);
-    this.blockers = [shell, this.gate, this.exit.mesh];
+    // The cargo bay's door, in worn metal.
+    const { mesh, stripe, button } = this.exit;
+    mesh.geometry = createDoorShape(DOOR.width, DOOR.height, 0.1);
+    mesh.material = createStationMaterial('metal', 'guess');
+    stripe.geometry = new Parts().box(0xffffff, new THREE.Matrix4(), DOOR.width, 0.12, 0.13).build();
+    stripe.material = createStationMaterial('metal', 'guess');
+    button.plate.material = createStationMaterial('metal', 'guess');
+    button.plate.geometry = new Parts().box(0xffffff, new THREE.Matrix4(), 1, 1, 1, { bevel: 0.03, piece: 2 }).build();
+    this.blockers = [...this.ring.shell, this.gate, mesh];
 
     // End of the passage, until the bridge exists.
     const notice = addPanel(1.3, 0.6, 320, outside);
@@ -1558,6 +1898,13 @@ const engineRoom = {
       ctx.fillText('Still being built', w / 2, 140);
     });
     group.updateMatrixWorld(true);
+    industrial.loadLight().then(() => { this.needsPhotograph = true; });
+  },
+
+  // For the reflections: the room without the crystal and the consoles that move.
+  photograph() {
+    this.needsPhotograph = false;
+    industrial.photograph([this.crystal.group, pistons.place]);
   },
 
   get puzzle() { return this.puzzles[this.step]; },
@@ -1741,6 +2088,7 @@ const engineRoom = {
   update(holders, dt, active) {
     const inside = game.room === 'engine';
     if (!this.group.visible) return;
+    if (this.needsPhotograph) this.photograph();
     // The way in drops shut behind you.
     this.shutter = THREE.MathUtils.clamp(this.shutter + (inside ? dt : -dt) / 0.5, 0, 1);
     this.gate.position.set(0, DOOR.height * (1.5 - this.shutter), RING.radius + 0.06);
@@ -1770,6 +2118,11 @@ const engineRoom = {
     this.heat = this.heat.map((heat, i) => THREE.MathUtils.clamp(heat + (i < cleared ? -dt : dt) / 0.8, 0, 1));
     this.crystal.update(this.heat, pulse.strength(time), dt);
     const lit = finished() ? 0.08 : 0.15 + 0.8 * pulse.strength(time);
-    this.glow.material.color.setRGB(0.5, 0.2, 1).multiplyScalar(lit);
+    this.glow.material.color.setRGB(0.5, 0.2, 1).multiplyScalar(lit * 1.6);
+    // The room is lit by what glows in it.
+    const power = this.heat.reduce((sum, heat) => sum + heat, 0) / this.heat.length;
+    const { crystalColor, stripColor } = industrial.uniforms;
+    crystalColor.value.setRGB(0.5, 0.17, 1).multiplyScalar(0.85 * power * (0.72 + 0.5 * pulse.strength(time)));
+    stripColor.value.setRGB(0.5, 0.17, 1).multiplyScalar(lit * 2);
   },
 };

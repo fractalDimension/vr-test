@@ -39,6 +39,8 @@ Open `index.html` in Chrome or Edge by double-clicking it, then press **Play wit
 
 VR itself needs an `https://` address, such as the GitHub Pages site.
 
+The picture in the headset is drawn at 1.2 times the browser's own size, to be sharper on a Quest 2. If it ever stutters, add `?scale=1` to the address.
+
 ## Controls
 
 | | Laptop | Headset |
@@ -71,6 +73,13 @@ The start menu shows the version, set in one place: `#version` in `index.html`. 
 - `index.html` and `style.css`: the start menu
 - `puzzles.js`: makes the puzzles
 - `engine.js`: the engine room and its puzzles
+- `industrial.js`: the engine room's worn metal: its textures, material and shapes
+- `baked-light.js`: its light and soft shadows, worked out ahead of time by `tools/bake-light.js`. Run that again after changing the shape of the room, a console body or a lamp (about ten minutes):
+
+  ```
+  npm install --no-save playwright && node tools/bake-light.js
+  ```
+
 - `game.js`: the rest of the game; speeds and sizes are at the top
 - `tests/`: puzzle checks, run with `node --test tests/*.test.js`
 - `vendor/three.min.js`: three.js 0.188.0, bundled as one plain script for older headset browsers. To rebuild it, install `three@0.188.0` and `esbuild` with npm and run:

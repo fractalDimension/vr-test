@@ -109,6 +109,10 @@ const renderer = createRenderer();
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
+// Sharper than the headset browser's own setting, which is made for weaker headsets. ?scale=1 goes back to it.
+const viewScale = Number(new URLSearchParams(window.location.search).get('scale'));
+renderer.xr.setFramebufferScaleFactor(viewScale >= 0.5 && viewScale <= 2 ? viewScale : 1.2);
+renderer.xr.setFoveation(0.5);         // how much coarser it draws towards the edges of the view, from 0 to 1
 document.body.prepend(renderer.domElement);
 const canvas = renderer.domElement;
 
@@ -243,7 +247,7 @@ function createTexture(width, height, paint) {
   paint(picture.getContext('2d'), width, height);
   const texture = new THREE.CanvasTexture(picture);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 8;
   return texture;
 }
 
@@ -379,7 +383,7 @@ function addPanel(width, height, pixelsPerMetre, parent = cargoBay) {
   const ctx = picture.getContext('2d');
   const texture = new THREE.CanvasTexture(picture);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 8;
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), new THREE.MeshBasicMaterial({ map: texture }));
   parent.add(mesh);
   const draw = (paint) => {
